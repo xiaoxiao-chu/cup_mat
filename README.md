@@ -45,6 +45,9 @@ gcc -std=c11 -Wall -Wextra -Werror \
     -I test/host/mock -I components/voice/include \
     components/voice/wav_reader.c components/voice/pcm_convert.c \
     test/host/wav_reader_test.c -o build_host_wav_test && ./build_host_wav_test
+
+# 存储服务（真实 FatFs + RAM 盘；需先在本机执行过一次 idf.py build）
+sh test/host/run_storage_test.sh [ESP-IDF路径]
 ```
 
 ## 文档索引

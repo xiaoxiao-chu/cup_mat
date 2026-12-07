@@ -18,3 +18,10 @@ typedef int esp_err_t;
 #define ESP_ERR_NOT_FOUND        0x105
 #define ESP_ERR_NOT_SUPPORTED    0x106
 #define ESP_ERR_INVALID_RESPONSE 0x108
+#define ESP_ERR_INVALID_CRC      0x109
+
+static inline const char *esp_err_to_name(int err)
+{
+    (void)err;
+    return "err";
+}

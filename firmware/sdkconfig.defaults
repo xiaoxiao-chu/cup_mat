@@ -14,3 +14,8 @@ CONFIG_FREERTOS_HZ=1000
 # 串口控制台：UART0，115200（保持默认值，显式写出便于查阅）
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+# FatFs 长文件名：资源文件名超过 8.3 短名（如 face_timeout.bin / weather/00.bin 等），
+# 必须启用 LFN（栈缓冲模式，不占堆），否则 f_open 会报 FR_INVALID_NAME。
+# 2026-12-07 主机端存储测试发现。
+CONFIG_FATFS_LFN_NONE=n
+CONFIG_FATFS_LFN_STACK=y
