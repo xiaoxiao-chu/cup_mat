@@ -27,6 +27,7 @@
 #include "voice.h"
 #include "screen.h"
 #include "network.h"
+#include "weather_code.h"
 #include "storage.h"
 #include "bsp_w25q64.h"
 #include "bsp_ws2812.h"
@@ -39,7 +40,7 @@ static const char *TAG = "main";
  * 调试控制台任务（临时，仅为无外设阶段联调服务）
  * 在串口终端里输入单字符：
  *   p = 模拟放杯    r = 模拟取杯    t = 切换    s = 查询状态
- *   v = 外设自检    b = 试听提示音  h = 帮助
+ *   v = 外设自检    b = 试听提示音  n = 网络状态  w = 刷新天气  h = 帮助
  */
 static void console_task(void *arg)
 {
@@ -56,7 +57,7 @@ static void console_task(void *arg)
     ESP_ERROR_CHECK(uart_param_config(UART_NUM_0, &cfg));
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 256, 0, 0, NULL, 0));
 
-    ESP_LOGI(TAG, "控制台就绪：p=放杯  r=取杯  t=切换  s=状态  v=自检  b=试听  h=帮助");
+    ESP_LOGI(TAG, "控制台就绪：p=放杯  r=取杯  t=切换  s=状态  v=自检  b=试听  n=网络  w=天气  h=帮助");
 
     uint8_t ch;
     while (true) {
@@ -106,8 +107,33 @@ static void console_task(void *arg)
             voice_play_slot(VOICE_SLOT_TIMEOUT);
             ESP_LOGI(TAG, "试听提示音（叮咚）……");
             break;
+        case 'n': case 'N': {
+            network_status_t ns;
+            network_get_status(&ns);
+            ESP_LOGI(TAG, "网络：凭据=%s  WiFi=%s  时间=%s",
+                     ns.creds_configured ? "有" : "无",
+                     ns.wifi_connected ? "已连接" : "未连接",
+                     ns.time_valid ? "已同步" : "未同步");
+            if (ns.weather_valid) {
+                ESP_LOGI(TAG, "天气：%s %.1f°C %s（图标 W%u）", ns.weather.city,
+                         (double)ns.weather.temperature_c,
+                         weather_wmo_desc(ns.weather.wmo_code),
+                         (unsigned)ns.weather.icon_index);
+            } else {
+                ESP_LOGI(TAG, "天气：暂无数据（WiFi 连接后自动获取，或敲 w 手动刷新）");
+            }
+            break;
+        }
+        case 'w': case 'W':
+            ESP_LOGI(TAG, "正在刷新天气（需要 WiFi 已连接）……");
+            if (weather_refresh() == ESP_OK) {
+                ESP_LOGI(TAG, "天气刷新完成，敲 n 查看");
+            } else {
+                ESP_LOGW(TAG, "天气刷新失败：检查 WiFi 是否已连接（敲 n 查看状态）");
+            }
+            break;
         case 'h': case 'H':
-            ESP_LOGI(TAG, "p=放杯  r=取杯  t=切换  s=状态  v=外设自检  b=试听提示音  h=帮助（也可按板上 BOOT 键切换）");
+            ESP_LOGI(TAG, "p=放杯  r=取杯  t=切换  s=状态  v=外设自检  b=试听  n=网络状态  w=刷新天气  h=帮助（也可按板上 BOOT 键切换）");
             break;
         default:
             break;
@@ -140,7 +166,7 @@ void app_main(void)
     control_task_start();
 
     /* 调试控制台 */
-    xTaskCreate(console_task, "console", 4096, NULL, 2, NULL);
+    xTaskCreate(console_task, "console", 12288, NULL, 2, NULL); /* 12KB 栈：w 命令需容纳 TLS 握手 */
 
     ESP_LOGI(TAG, "初始化完毕，等待操作……");
 }

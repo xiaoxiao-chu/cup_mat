@@ -48,6 +48,12 @@ gcc -std=c11 -Wall -Wextra -Werror \
 
 # 存储服务（真实 FatFs + RAM 盘；需先在本机执行过一次 idf.py build）
 sh test/host/run_storage_test.sh [ESP-IDF路径]
+
+# 天气模块（WMO 映射 + JSON 解析，含真实接口响应样例）
+gcc -std=gnu11 -Wall -Wextra -I test/host/mock -I components/network/include \
+    -I $IDF/components/json/cJSON $IDF/components/json/cJSON/cJSON.c \
+    components/network/weather_code.c components/network/weather_parse.c \
+    test/host/weather_test.c -o build_host_weather_test && ./build_host_weather_test
 ```
 
 ## 文档索引

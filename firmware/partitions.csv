@@ -1,0 +1,7 @@
+# 自定义分区表（4MB Flash）
+# 说明：启用 Wi-Fi/蓝牙后固件超过默认 1MB 应用分区，应用区扩到 2MB。
+#   nvs 保留默认大小（Wi-Fi 协议栈校准数据需要）。
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x200000,

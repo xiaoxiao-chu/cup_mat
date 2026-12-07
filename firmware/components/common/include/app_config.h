@@ -40,3 +40,18 @@
 
 /* 摇杆按键去抖：连续 N 次分类一致才确认（N × 5ms = 80ms） */
 #define APP_INPUT_DEBOUNCE_SAMPLES  16
+/* ---- 网络与天气（演示/联调参数） ---- */
+
+/* 编译期默认 WiFi 凭据：联调时填入；App 配网写入设置文件后以设置为准 */
+#define APP_WIFI_SSID_DEFAULT       ""
+#define APP_WIFI_PASSWORD_DEFAULT   ""
+
+/* 默认城市（设置文件未提供时使用；Open-Meteo 地理解码支持中文城市名） */
+#define APP_CITY_DEFAULT            "Beijing"
+
+/* 天气定时刷新周期（分钟）与 HTTP 超时（毫秒） */
+#define APP_WEATHER_REFRESH_MIN     30
+#define APP_WEATHER_HTTP_TIMEOUT_MS 10000
+
+/* WiFi 断线重试间隔（毫秒） */
+#define APP_WIFI_RETRY_INTERVAL_MS  10000
