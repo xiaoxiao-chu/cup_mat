@@ -53,3 +53,8 @@
 当前真实支持的命令为 `get_device_info` 和 `set_wifi`。配网进度使用 `wifi_status` 事件：`accepted`、`connecting`、`connected`、`saved` 或 `failed`；收到 `saved` 才视为本次配网成功。
 
 本目录 `docs/` 保留原有技术设计，其中部分协议与资源规格属于旧草案。遇到 NUS UUID、小端或 11 字节帧头等不同描述时，应核对当前上述源码和双方已确认的协议，不将草案直接当作已实现功能。
+
+
+## 配套联调固件
+
+已验证的通信固件源码和版本化烧录文件现位于 [firmware/ble_wifi_link](../../firmware/ble_wifi_link/README.md)。该目录与杯垫主固件分别管理，具体适用芯片、地址和校验值见固件说明。

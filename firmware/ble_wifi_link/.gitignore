@@ -1,0 +1,7 @@
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+.vscode/
+# 仅对有版本号的正式烧录包保留二进制文件。
+!releases/ble-wifi-0.2.0/*.bin

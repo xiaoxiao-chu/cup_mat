@@ -1,0 +1,56 @@
+{
+  "release": "ble-wifi-0.2.0",
+  "project_name": "coaster_ble_link",
+  "project_version": "0.2.0",
+  "idf_version": "v6.1.1",
+  "target": "esp32",
+  "flash_size": "4MB",
+  "flash_mode": "dio",
+  "flash_frequency": "40MHz",
+  "validated_date": "2026-12-06",
+  "device_name": "SmartCoaster-CAM",
+  "validated_features": [
+    "BLE discovery and connection",
+    "get_device_info",
+    "set_wifi",
+    "Wi-Fi DHCP address acquisition",
+    "NVS credential save",
+    "BLE query after Wi-Fi connection"
+  ],
+  "not_hardware_validated": [
+    "reboot recovery",
+    "wrong password handling",
+    "router disconnection recovery"
+  ],
+  "assets": [
+    {
+      "file": "bootloader.bin",
+      "offset": "0x1000",
+      "size_bytes": 25904,
+      "sha256": "ef32bb668a85a9f33db497580f8eddcaace7787722613097aa5521b037366dbf"
+    },
+    {
+      "file": "partition-table.bin",
+      "offset": "0x8000",
+      "size_bytes": 3072,
+      "sha256": "5e71c3c890e04714daa03b21a0d23953a2dadf9fdf15eec02b886f7b6e9f8c81"
+    },
+    {
+      "file": "coaster_ble_link.bin",
+      "offset": "0x10000",
+      "size_bytes": 1029616,
+      "sha256": "0eb38b94cd303844bcc615c729f1e13a272aef472d72794cfa9a59d3eb862832"
+    }
+  ],
+  "source_sha256": {
+    "CMakeLists.txt": "78ff15155ae7d06bf8e3d693ae1eb0964a485cfd3e6e6e9a5da9b8f475835937",
+    "sdkconfig.defaults": "1c0c0dcac6519c3c4404671969e614b8768c1293a3a660ef3e1b887f6d685e5e",
+    "partitions.csv": "080d5fdb6ddfa44f1614a029cc62aa420950b92168482e7767e1bb0e7e94e08e",
+    "dependencies.lock": "8f1ebf8f08537493fadb5d185e6ae08119760397fdf3b61a83be9a03c5d0fb21",
+    "main/CMakeLists.txt": "09302d1f22a5c2e3ab98f2f747190ec3f7fbe38aa5c083876a482f87eba76cfb",
+    "main/idf_component.yml": "4d40c388c46eee79aab048354eaec52143dec3769e19d686ad5b642371c5d633",
+    "main/main.c": "0909dd9b84fc5d2b2b9469ccb324d96c60edc9afb98fa44b3a440f7576f105ef",
+    "main/wifi_provision.c": "4ba4c71d603ea2f09dd3e8d4897785089ab8f9fafe6911d4e584f435a987e5d4",
+    "main/wifi_provision.h": "e5a77b60658533912808b66814ae57c1e4dafc168cab73a3611f5399c9a1f8c0"
+  }
+}
