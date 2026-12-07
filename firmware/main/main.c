@@ -159,6 +159,13 @@ void app_main(void)
     ESP_ERROR_CHECK(cup_service_init());
     ESP_ERROR_CHECK(light_init());
     ESP_ERROR_CHECK(voice_init());
+    /* 应用用户设置：音量（设置未提供时保持默认 80%） */
+    {
+        storage_settings_t st;
+        if (storage_settings_read(&st) == ESP_OK && st.volume_valid) {
+            voice_set_volume(st.volume);
+        }
+    }
     ESP_ERROR_CHECK(screen_init());
     ESP_ERROR_CHECK(network_init());
     ESP_ERROR_CHECK(input_init());

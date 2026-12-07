@@ -10,6 +10,7 @@
 #include "cup.h"
 #include "light.h"
 #include "voice.h"
+#include "storage.h"
 #include "screen.h"
 #include "app_config.h"
 
@@ -48,12 +49,15 @@ static void control_task(void *arg)
 {
     (void)arg;
 
-    ctrl_logic_init(&s_logic, APP_COUNTDOWN_DEFAULT_S);
+    /* 倒计时时长：优先用户设置（设置未提供/存储不可用时保持默认值） */
+    unsigned countdown_s = APP_COUNTDOWN_DEFAULT_S;
+    storage_read_countdown_s(&countdown_s);
+    ctrl_logic_init(&s_logic, countdown_s);
     s_state_pub = CUP_STATE_IDLE;
-    s_remaining_pub = APP_COUNTDOWN_DEFAULT_S;
+    s_remaining_pub = countdown_s;
 
     ESP_LOGI(TAG, "核心任务启动：倒计时 %u 秒，轮询周期 %d ms",
-             (unsigned)APP_COUNTDOWN_DEFAULT_S, APP_CTRL_TASK_PERIOD_MS);
+             countdown_s, APP_CTRL_TASK_PERIOD_MS);
 
     while (true) {
         cup_edge_t edge = cup_service_poll();

@@ -216,12 +216,61 @@ static void test_pcm_convert(void)
     pcm16_to_u8_volume(in, 0, 100, out);    /* 0 个采样安全 */
 }
 
+/* 5. 流式解析：data 内容不在缓冲内也能定位 */
+static void test_wav_stream(void)
+{
+    printf("[5] 流式 WAV 解析\n");
+    wav_stream_info_t wi;
+    size_t len = 0;
+    uint8_t *wav = read_file("components/voice/sounds/beep.wav", &len);
+    CHECK(wav != NULL);
+    if (wav != NULL) {
+        /* 只喂头部 64 字节（data 内容不在缓冲内） */
+        CHECK(wav_parse_stream(wav, 64, &wi) == ESP_OK);
+        CHECK(wi.format == 1 && wi.channels == 1);
+        CHECK(wi.sample_rate == 22050 && wi.bits_per_sample == 16);
+        CHECK(wi.data_offset == 44);          /* 标准 44 字节头 */
+        CHECK(wi.data_len == len - 44);
+        /* 头截断在 fmt 块中间：必须报错 */
+        CHECK(wav_parse_stream(wav, 20, &wi) != ESP_OK);
+        free(wav);
+    }
+
+    /* 构造带 LIST 填充块的 WAV：chunk 遍历必须跳过它 */
+    uint8_t buf[128];
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf + 0, "RIFF", 4);
+    memcpy(buf + 8, "WAVE", 4);
+    memcpy(buf + 12, "fmt ", 4);
+    uint32_t sz = 16;
+    memcpy(buf + 16, &sz, 4);
+    buf[20] = 1; /* PCM */
+    buf[22] = 1; /* mono */
+    uint32_t sr = 22050;
+    memcpy(buf + 24, &sr, 4);
+    buf[34] = 16; /* bits */
+    memcpy(buf + 36, "LIST", 4);
+    uint32_t lsz = 8;
+    memcpy(buf + 40, &lsz, 4);
+    memset(buf + 44, 0xAB, 8);
+    memcpy(buf + 52, "data", 4);
+    uint32_t dsz = 1000; /* 数据不在缓冲内 */
+    memcpy(buf + 56, &dsz, 4);
+    CHECK(wav_parse_stream(buf, 60, &wi) == ESP_OK);
+    CHECK(wi.data_offset == 60);
+    CHECK(wi.data_len == 1000);
+
+    /* 无 data 块 */
+    CHECK(wav_parse_stream(buf, 52, &wi) == ESP_ERR_NOT_FOUND);
+}
+
 int main(void)
 {
     test_real_wavs();
     test_synthetic();
     test_reject();
     test_pcm_convert();
+    test_wav_stream();
 
     if (g_fail_count == 0) {
         printf("ALL PASS\n");

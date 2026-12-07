@@ -36,6 +36,24 @@ typedef struct {
  */
 esp_err_t wav_parse(const uint8_t *buf, size_t len, wav_info_t *out);
 
+/* 流式解析结果：只定位 data 区在文件中的偏移与长度，不要求数据在缓冲内
+ * （用于从存储文件流式播放：先读文件头，再按偏移跳过并分块读取 PCM） */
+typedef struct {
+    uint16_t format;
+    uint16_t channels;
+    uint32_t sample_rate;
+    uint16_t bits_per_sample;
+    uint32_t data_offset; /* data 区相对 WAV 起始的字节偏移 */
+    uint32_t data_len;    /* PCM 数据字节数 */
+} wav_stream_info_t;
+
+/**
+ * @brief 解析 WAV 头部（流式）：chunk 头必须在 buf 内，data 内容不必。
+ * @return ESP_OK 成功；ESP_ERR_INVALID_SIZE 头部截断或 chunk 头不完整；
+ *         ESP_ERR_NOT_FOUND 未找到 fmt/data；ESP_ERR_INVALID_RESPONSE 非 RIFF/WAVE
+ */
+esp_err_t wav_parse_stream(const uint8_t *buf, size_t len, wav_stream_info_t *out);
+
 #ifdef __cplusplus
 }
 #endif
