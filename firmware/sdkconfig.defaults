@@ -1,0 +1,16 @@
+# Flash 容量：
+#   开发验证板（当前用的经典 ESP32 克隆板）为 4MB，按 4MB 编译；
+#   作品正式模组为 ESP32-WROOM-32E-N8（8MB），等自制 PCB 回板烧录时改回：
+#   CONFIG_ESPTOOLPY_FLASHSIZE_4MB -> CONFIG_ESPTOOLPY_FLASHSIZE_8MB
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# 系统节拍：1000Hz（1ms 精度）
+#   原因：摇杆按键采样周期为 5ms。若保持默认 100Hz（1 tick = 10ms），
+#   pdMS_TO_TICKS(5) 向下取整为 0，vTaskDelay(0) 不阻塞，
+#   采样任务退化为忙循环，会饿死空闲任务并触发看门狗
+#   （2026-12-07 实机踩坑记录）。
+CONFIG_FREERTOS_HZ=1000
+
+# 串口控制台：UART0，115200（保持默认值，显式写出便于查阅）
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200

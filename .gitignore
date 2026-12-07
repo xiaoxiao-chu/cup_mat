@@ -1,0 +1,27 @@
+# ---- 构建产物 ----
+build/
+firmware/build/
+*.o
+*.a
+*.elf
+*.bin
+*.map
+build_host_*
+
+# ---- 本地配置（sdkconfig.defaults 需要提交；sdkconfig 每次 build 自动生成） ----
+sdkconfig
+sdkconfig.old
+
+# ---- IDE / 系统杂项 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+
+# ---- 压缩包与临时文件 ----
+*.zip
+*.7z
+*.tar.gz
+tmp/
+*.log

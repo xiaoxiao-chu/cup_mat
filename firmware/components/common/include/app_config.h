@@ -1,0 +1,42 @@
+/*
+ * 应用参数汇总（演示阶段集中管理）
+ *
+ * 说明：正式版本中倒计时时长等用户可调参数应来自设置文件（storage 模块）。
+ * 当前为骨架阶段，先用编译期常量，便于快速演示与单元测试。
+ * 硬件引脚一律见 board_pins.h，不在这里重复定义。
+ */
+#pragma once
+
+#include "board_pins.h"
+
+/* 倒计时默认时长（秒）。演示用 10 秒；正式默认值（如 45 分钟）接入设置后从配置读取 */
+#define APP_COUNTDOWN_DEFAULT_S     10
+
+/* 核心任务轮询周期（毫秒） */
+#define APP_CTRL_TASK_PERIOD_MS     10
+
+/* 放杯状态去抖：连续 N 次采样一致才确认（N × 10ms = 30ms） */
+#define APP_CUP_DEBOUNCE_SAMPLES    3
+
+/* 放杯检测后端：0 = 模拟（控制台 p/r 或 BOOT 键，无红外硬件阶段使用）
+ *               1 = 红外对射实物（接好杯托对射管后改为 1） */
+#define APP_CUP_BACKEND_IR          0
+
+/* 模拟放杯用的 BOOT 键 GPIO；-1 表示不启用
+ * 用途：模拟后端下按一次切换"放杯/取杯" */
+#define APP_SIM_CUP_BUTTON_GPIO     BOARD_PIN_SIM_BOOT
+
+/* ---- 五向摇杆 ADC 分档阈值（12bit 原始值） ----
+ * 参考同类电阻梯设计估值，接入实物后必须重新标定：
+ * 在串口终端输入 v 运行摇杆自检，依次推杆观察 raw 值再改这里。 */
+#define APP_JOY_RAW_NONE_MAX   1000   /* 小于该值判为无按键 */
+#define APP_JOY_RAW_UP_MAX     2252   /* 1000 ~ 2252：上 */
+#define APP_JOY_RAW_SET_MAX    2595   /* 2252 ~ 2595：中键按下 */
+#define APP_JOY_RAW_LEFT_MAX   2832   /* 2595 ~ 2832：左 */
+#define APP_JOY_RAW_RIGHT_MAX  3000   /* 2832 ~ 3000：右；大于 3000：下 */
+
+/* 摇杆按键采样周期（毫秒）。系统节拍已设为 1000Hz（见 sdkconfig.defaults） */
+#define APP_INPUT_SAMPLE_PERIOD_MS  5
+
+/* 摇杆按键去抖：连续 N 次分类一致才确认（N × 5ms = 80ms） */
+#define APP_INPUT_DEBOUNCE_SAMPLES  16
