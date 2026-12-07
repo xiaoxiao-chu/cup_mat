@@ -1,0 +1,221 @@
+/*
+ * NV3007 SPI 屏幕驱动（驱动层）
+ *
+ * 总线说明：屏幕使用独立 SPI2 总线（无片选线，命令/数据由 DC 引脚区分），
+ * 与外部 Flash 的 SPI3 分开，避免总线争用（设计见《嵌入式软件设计》4.3）。
+ */
+#include "bsp_lcd.h"
+
+#include "board_pins.h"
+
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "bsp_lcd";
+
+#define LCD_HOST      SPI2_HOST
+#define LCD_SPI_HZ    (40 * 1000 * 1000)
+#define LCD_CHUNK_PX  512 /* 行缓冲像素数（1024 字节/次传输） */
+
+/* NV3007 初始化序列（命令 + 参数 + 延时）。
+ * TODO(资料)：向卖家索取 NV3007 数据手册/初始化序列后填入；
+ * 以下占位序列只做软复位与显示开，画面效果无法保证。 */
+typedef struct {
+    uint8_t cmd;
+    uint8_t len;
+    const uint8_t *data;
+    uint16_t delay_ms;
+} lcd_init_cmd_t;
+
+static const lcd_init_cmd_t s_nv3007_init_cmds[] = {
+    { 0x01, 0, NULL, 120 }, /* SWRESET 软复位 */
+    { 0x11, 0, NULL, 120 }, /* SLPOUT 睡眠退出 */
+    { 0x29, 0, NULL, 20 },  /* DISPON 显示开 */
+    { 0x00, 0, NULL, 0 },
+};
+
+static spi_device_handle_t s_spi;
+static bool s_ready;
+
+static void lcd_cmd(uint8_t cmd)
+{
+    gpio_set_level(BOARD_PIN_LCD_DC, 0);
+    spi_transaction_t t = {
+        .length = 8,
+        .tx_buffer = &cmd,
+    };
+    spi_device_polling_transmit(s_spi, &t);
+}
+
+static void lcd_data(const void *data, size_t len)
+{
+    if (len == 0) {
+        return;
+    }
+    gpio_set_level(BOARD_PIN_LCD_DC, 1);
+    spi_transaction_t t = {
+        .length = len * 8,
+        .tx_buffer = data,
+    };
+    spi_device_polling_transmit(s_spi, &t);
+}
+
+static void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
+{
+    const uint8_t caset[4] = {
+        (uint8_t)(x0 >> 8), (uint8_t)(x0 & 0xFF),
+        (uint8_t)(x1 >> 8), (uint8_t)(x1 & 0xFF),
+    };
+    lcd_cmd(0x2A); /* CASET */
+    lcd_data(caset, sizeof(caset));
+
+    const uint8_t raset[4] = {
+        (uint8_t)(y0 >> 8), (uint8_t)(y0 & 0xFF),
+        (uint8_t)(y1 >> 8), (uint8_t)(y1 & 0xFF),
+    };
+    lcd_cmd(0x2B); /* RASET */
+    lcd_data(raset, sizeof(raset));
+
+    lcd_cmd(0x2C); /* RAMWR */
+}
+
+void bsp_lcd_backlight(bool on)
+{
+    gpio_set_level(BOARD_PIN_LCD_BL, on ? 1 : 0);
+}
+
+esp_err_t bsp_lcd_init(void)
+{
+    if (s_ready) {
+        return ESP_OK;
+    }
+
+    /* 控制引脚 */
+    const gpio_config_t io_cfg = {
+        .pin_bit_mask = (1ULL << BOARD_PIN_LCD_DC) | (1ULL << BOARD_PIN_LCD_RST) |
+                        (1ULL << BOARD_PIN_LCD_BL),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&io_cfg), TAG, "LCD 控制引脚配置失败");
+    gpio_set_level(BOARD_PIN_LCD_BL, 0);
+
+    /* SPI2 总线与设备（无 CS） */
+    const spi_bus_config_t bus_cfg = {
+        .mosi_io_num = BOARD_PIN_LCD_MOSI,
+        .miso_io_num = -1,
+        .sclk_io_num = BOARD_PIN_LCD_SCK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = LCD_CHUNK_PX * 2,
+    };
+    esp_err_t err = spi_bus_initialize(LCD_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "SPI2 总线初始化失败：%s", esp_err_to_name(err));
+        return err;
+    }
+
+    const spi_device_interface_config_t dev_cfg = {
+        .clock_speed_hz = LCD_SPI_HZ,
+        .mode = 0,
+        .spics_io_num = -1, /* 无片选 */
+        .queue_size = 4,
+    };
+    err = spi_bus_add_device(LCD_HOST, &dev_cfg, &s_spi);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LCD SPI 设备添加失败：%s", esp_err_to_name(err));
+        return err;
+    }
+
+    /* 硬件复位（低 10ms -> 高 120ms） */
+    gpio_set_level(BOARD_PIN_LCD_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    gpio_set_level(BOARD_PIN_LCD_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(120));
+
+    /* 初始化序列 */
+    for (const lcd_init_cmd_t *c = s_nv3007_init_cmds; c->cmd != 0x00 || c->len != 0; c++) {
+        lcd_cmd(c->cmd);
+        if (c->len > 0 && c->data != NULL) {
+            lcd_data(c->data, c->len);
+        }
+        if (c->delay_ms > 0) {
+            vTaskDelay(pdMS_TO_TICKS(c->delay_ms));
+        }
+    }
+
+    s_ready = true;
+    ESP_LOGI(TAG, "NV3007 驱动就绪（SPI2 %d MHz，142x428；初始化序列占位，待厂家资料）",
+             LCD_SPI_HZ / 1000000);
+    return ESP_OK;
+}
+
+esp_err_t bsp_lcd_fill(uint16_t color)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    lcd_set_window(0, 0, BSP_LCD_H_RES - 1, BSP_LCD_V_RES - 1);
+
+    static uint8_t line[LCD_CHUNK_PX * 2];
+    for (int i = 0; i < LCD_CHUNK_PX; i++) {
+        line[i * 2] = (uint8_t)(color >> 8);     /* RGB565 大端（面板传输序） */
+        line[i * 2 + 1] = (uint8_t)(color & 0xFF);
+    }
+
+    const uint32_t total_px = (uint32_t)BSP_LCD_H_RES * BSP_LCD_V_RES;
+    uint32_t sent = 0;
+    while (sent < total_px) {
+        uint32_t n = total_px - sent;
+        if (n > LCD_CHUNK_PX) {
+            n = LCD_CHUNK_PX;
+        }
+        lcd_data(line, n * 2);
+        sent += n;
+    }
+    return ESP_OK;
+}
+
+esp_err_t bsp_lcd_draw_bitmap(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                              const uint16_t *data)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (data == NULL || w == 0 || h == 0 ||
+        (uint32_t)x + w > BSP_LCD_H_RES || (uint32_t)y + h > BSP_LCD_V_RES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    lcd_set_window(x, y, (uint16_t)(x + w - 1), (uint16_t)(y + h - 1));
+    lcd_data(data, (size_t)w * h * 2);
+    return ESP_OK;
+}
+
+esp_err_t bsp_lcd_selftest(void)
+{
+    esp_err_t err = bsp_lcd_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "LCD 自检：初始化失败（%s）", esp_err_to_name(err));
+        return err;
+    }
+
+    bsp_lcd_backlight(true);
+    static const uint16_t colors[] = { 0xF800, 0x07E0, 0x001F, 0xFFFF }; /* 红 绿 蓝 白 */
+    for (size_t i = 0; i < sizeof(colors) / sizeof(colors[0]); i++) {
+        bsp_lcd_fill(colors[i]);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    bsp_lcd_fill(0x0000);
+
+    ESP_LOGI(TAG, "LCD 自检：SPI 通路与引脚配置完成。"
+                  "若屏幕无显示属预期（NV3007 初始化序列待厂家资料填入）");
+    return ESP_OK;
+}

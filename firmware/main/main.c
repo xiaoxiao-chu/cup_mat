@@ -35,6 +35,7 @@
 #include "bsp_joystick.h"
 #include "bsp_ds18b20.h"
 #include "ble_service.h"
+#include "bsp_lcd.h"
 
 static const char *TAG = "main";
 
@@ -98,13 +99,15 @@ static void console_task(void *arg)
             esp_err_t e_temp  = (bsp_ds18b20_init() == ESP_OK) ? bsp_ds18b20_selftest()
                                                                : ESP_ERR_INVALID_STATE;
             esp_err_t e_voice = voice_selftest();
-            ESP_LOGI(TAG, "自检汇总：W25Q64=%s  WS2812=%s  红外=%s  摇杆=%s  温度=%s  音频=%s",
+            esp_err_t e_lcd   = bsp_lcd_selftest();
+            ESP_LOGI(TAG, "自检汇总：W25Q64=%s  WS2812=%s  红外=%s  摇杆=%s  温度=%s  音频=%s  屏幕=%s",
                      (e_flash == ESP_OK) ? (storage_is_mounted() ? "PASS(已挂载)" : "PASS") : "FAIL/未接",
                      (e_led == ESP_OK) ? "PASS" : "FAIL",
                      (e_ir == ESP_OK) ? "PASS" : "FAIL/未接",
                      (e_joy == ESP_OK) ? "PASS" : "FAIL/未接",
                      (e_temp == ESP_OK) ? "PASS" : "FAIL/未接",
-                     (e_voice == ESP_OK) ? "PASS" : "FAIL");
+                     (e_voice == ESP_OK) ? "PASS" : "FAIL",
+                     (e_lcd == ESP_OK) ? "PASS(序列待资料)" : "FAIL/未接");
             break;
         }
         case 'b': case 'B':
