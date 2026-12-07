@@ -33,6 +33,7 @@
 #include "bsp_ws2812.h"
 #include "bsp_ir.h"
 #include "bsp_joystick.h"
+#include "bsp_ds18b20.h"
 
 static const char *TAG = "main";
 
@@ -84,7 +85,7 @@ static void console_task(void *arg)
             break;
         }
         case 'v': case 'V': {
-            ESP_LOGI(TAG, "开始外设自检（Flash / WS2812 / 红外 / 摇杆 / 音频）……");
+            ESP_LOGI(TAG, "开始外设自检（Flash / WS2812 / 红外 / 摇杆 / 温度 / 音频）……");
             /* 存储服务已挂载时说明 Flash 读写正常，跳过会擦除扇区的裸自检（避免破坏文件系统）；
              * 未挂载（空片/未接线）时才做破坏性自检。 */
             esp_err_t e_flash = storage_is_mounted() ? ESP_OK : bsp_w25q64_selftest();
@@ -93,12 +94,15 @@ static void console_task(void *arg)
                                                           : ESP_ERR_INVALID_STATE;
             esp_err_t e_joy   = (bsp_joystick_init() == ESP_OK) ? bsp_joystick_selftest()
                                                                 : ESP_ERR_INVALID_STATE;
+            esp_err_t e_temp  = (bsp_ds18b20_init() == ESP_OK) ? bsp_ds18b20_selftest()
+                                                               : ESP_ERR_INVALID_STATE;
             esp_err_t e_voice = voice_selftest();
-            ESP_LOGI(TAG, "自检汇总：W25Q64=%s  WS2812=%s  红外=%s  摇杆=%s  音频=%s",
+            ESP_LOGI(TAG, "自检汇总：W25Q64=%s  WS2812=%s  红外=%s  摇杆=%s  温度=%s  音频=%s",
                      (e_flash == ESP_OK) ? (storage_is_mounted() ? "PASS(已挂载)" : "PASS") : "FAIL/未接",
                      (e_led == ESP_OK) ? "PASS" : "FAIL",
                      (e_ir == ESP_OK) ? "PASS" : "FAIL/未接",
                      (e_joy == ESP_OK) ? "PASS" : "FAIL/未接",
+                     (e_temp == ESP_OK) ? "PASS" : "FAIL/未接",
                      (e_voice == ESP_OK) ? "PASS" : "FAIL");
             break;
         }
