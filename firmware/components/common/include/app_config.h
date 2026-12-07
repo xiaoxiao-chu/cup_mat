@@ -55,3 +55,7 @@
 
 /* WiFi 断线重试间隔（毫秒） */
 #define APP_WIFI_RETRY_INTERVAL_MS  10000
+
+/* ---- 固件版本（设备信息应答使用；v0.5 = 全模块软件实现完成） ---- */
+#define APP_FW_VERSION_MAJOR 0
+#define APP_FW_VERSION_MINOR 5

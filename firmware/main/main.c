@@ -34,6 +34,7 @@
 #include "bsp_ir.h"
 #include "bsp_joystick.h"
 #include "bsp_ds18b20.h"
+#include "ble_service.h"
 
 static const char *TAG = "main";
 
@@ -162,6 +163,7 @@ void app_main(void)
     ESP_ERROR_CHECK(network_init());
     ESP_ERROR_CHECK(input_init());
     input_task_start(); /* 按键处理任务 */
+    ESP_ERROR_CHECK(ble_service_init()); /* 蓝牙 GATT 服务 */
 
     /* 开机语音（占位：仅打印日志） */
     voice_play_slot(VOICE_SLOT_BOOT);
