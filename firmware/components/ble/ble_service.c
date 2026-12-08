@@ -28,6 +28,7 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "host/ble_att.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -395,7 +396,8 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
 
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR &&
         (ctx == CTX_NET_CMD || ctx == CTX_XFER_CMD)) {
-        uint8_t data[512];
+        /* 静态缓冲：NimBLE 主机任务栈空间有限（默认 4KB），避免大栈数组 */
+        static uint8_t data[512];
         uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
         if (len > sizeof(data)) {
             return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -540,6 +542,9 @@ esp_err_t ble_service_init(void)
         ESP_LOGE(TAG, "NimBLE 初始化失败：%s", esp_err_to_name(err));
         return err;
     }
+
+    /* 接受 App 的大 MTU 协商请求（默认 23 字节，帧载荷只能 20B 分块） */
+    ble_att_set_preferred_mtu(517);
 
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;

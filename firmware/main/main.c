@@ -152,12 +152,12 @@ static void console_task(void *arg)
 void app_main(void)
 {
     ESP_LOGI(TAG, "==================================================");
-    ESP_LOGI(TAG, " 智能提醒喝水杯垫 固件骨架 v0.1（ESP-IDF %s）",
-             esp_get_idf_version());
-    ESP_LOGI(TAG, " 阶段目标：放杯 -> 倒计时 -> 声光提醒 -> 取杯停止");
+    ESP_LOGI(TAG, " 智能提醒喝水杯垫 固件 v%d.%d（ESP-IDF %s）",
+             APP_FW_VERSION_MAJOR, APP_FW_VERSION_MINOR, esp_get_idf_version());
+    ESP_LOGI(TAG, " 放杯 -> 倒计时 -> 声光提醒 -> 取杯停止（全模块实装）");
     ESP_LOGI(TAG, "==================================================");
 
-    /* 各模块初始化（除放杯模拟与日志外，其余均为占位实现） */
+    /* 各模块初始化；缺失外设自动降级，不阻塞启动 */
     ESP_ERROR_CHECK(storage_init());
     ESP_ERROR_CHECK(cup_service_init());
     ESP_ERROR_CHECK(light_init());

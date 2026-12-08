@@ -20,6 +20,8 @@
 #include "resource_format.h"
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "storage";
 
@@ -52,6 +54,9 @@ static bool     s_mounted;
 static BYTE     s_pdrv;
 static uint8_t  s_mkfs_work[STORAGE_MKFS_WORK_SIZE];
 static storage_upload_t s_upload;   /* 单上传事务（BLE 指令串行） */
+/* 服务层共享状态保护：设置读取使用内部静态缓冲，多任务并发时必须串行。
+ * （文件系统调用本身由 FatFs 的卷级互斥保证线程安全） */
+static SemaphoreHandle_t s_settings_lock;
 
 /* 组装 "盘符:/相对路径"，如 0:/voice/01_boot.wav */
 static void make_path(char *buf, size_t cap, const char *rel)
@@ -148,6 +153,10 @@ esp_err_t storage_init(void)
 
     ensure_dirs();          /* 失败仅记录，不清空挂载状态 */
     cleanup_upload_tmp();
+
+    if (s_settings_lock == NULL) {
+        s_settings_lock = xSemaphoreCreateMutex();
+    }
 
     size_t missing = 0;
     storage_check_all(NULL, 0, &missing);
@@ -593,34 +602,43 @@ esp_err_t storage_settings_read(storage_settings_t *out)
     if (!s_mounted) {
         return ESP_ERR_INVALID_STATE;
     }
-
-    storage_file_t *f = NULL;
-    esp_err_t err = storage_open_read(RES_SLOT_SETTINGS, &f);
-    if (err != ESP_OK) {
-        return err;
+    if (s_settings_lock != NULL) {
+        xSemaphoreTake(s_settings_lock, portMAX_DELAY); /* 共享静态缓冲，串行化 */
     }
 
+    esp_err_t err = ESP_OK;
+    storage_file_t *f = NULL;
     static char s_text[4096 + 1];
-    size_t total = 0;
+
     do {
-        size_t got = 0;
-        err = storage_read(f, s_text + total, sizeof(s_text) - 1 - total, &got);
+        err = storage_open_read(RES_SLOT_SETTINGS, &f);
         if (err != ESP_OK) {
             break;
         }
-        total += got;
-        if (got == 0 || total >= sizeof(s_text) - 1) {
+        size_t total = 0;
+        do {
+            size_t got = 0;
+            err = storage_read(f, s_text + total, sizeof(s_text) - 1 - total, &got);
+            if (err != ESP_OK) {
+                break;
+            }
+            total += got;
+            if (got == 0 || total >= sizeof(s_text) - 1) {
+                break;
+            }
+        } while (true);
+        storage_close(f);
+        if (err != ESP_OK) {
             break;
         }
-    } while (true);
-    storage_close(f);
-    if (err != ESP_OK) {
-        return err;
-    }
+        s_text[total] = '\0';
+        settings_parse(s_text, out);
+    } while (0);
 
-    s_text[total] = '\0';
-    settings_parse(s_text, out);
-    return ESP_OK;
+    if (s_settings_lock != NULL) {
+        xSemaphoreGive(s_settings_lock);
+    }
+    return err;
 }
 
 /* 按资源文件格式写入一个槽位文件（本地可信数据，仅用于设置等系统写入） */

@@ -1,15 +1,15 @@
 /*
- * 语音服务实现（v0.2：实机出声）
+ * 语音服务实现（v0.3：内置+文件双数据源）
  *
  * 播放链路：
  *   voice_play_slot()  ->  请求队列  ->  播放任务  ->  WAV 解析（wav_reader）
  *   -> 数字音量衰减  ->  16bit 有符号转 8bit 无符号  ->  bsp_audio_write
  *   （DAC 的 DMA 自动按 22050Hz 节流，播放任务只需"读一块、转一块、写一块"）
  *
- * 数据源抽象：
- *   当前 = 嵌入固件的内置提示音（CMake EMBED_FILES 把 sounds 目录下的 wav 链进程序）。
- *   正式版 = 外部 Flash 资源文件：届时新增"文件数据源"（FatFs 读 + 资源头校验），
- *   本文件的播放引擎与队列/打断机制不变。
+ * 数据源（双源）：
+ *   优先 = 外部 Flash 语音槽位（V1~V10 = 资源槽位 11~20，流式读取）；
+ *   兜底 = 嵌入固件的内置提示音（CMake EMBED_FILES，资源未上传/存储不可用时）。
+ *   两条路径共用同一播放循环，仅"取数据"方式不同。
  *
  * 打断机制：
  *   全局请求序号 s_req_seq，每次 play/stop 递增；播放循环每处理一块都对照快照，
@@ -375,7 +375,7 @@ esp_err_t voice_init(void)
     }
 
     s_inited = true;
-    ESP_LOGI(TAG, "语音服务就绪：内置提示音 3 条，%d Hz，音量 %u%%",
+    ESP_LOGI(TAG, "语音服务就绪：文件源优先（V1~V10），内置兜底 3 条，%d Hz，音量 %u%%",
              VOICE_SAMPLE_RATE_HZ, (unsigned)s_volume);
     return ESP_OK;
 }
