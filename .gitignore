@@ -25,3 +25,6 @@ Thumbs.db
 *.tar.gz
 tmp/
 *.log
+# Python 缓存
+__pycache__/
+*.pyc
