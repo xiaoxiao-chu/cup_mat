@@ -24,6 +24,13 @@ import sys
 import time
 
 try:
+    # 控制台/重定向统一 UTF-8，避免中文输出乱码（Python 3.7+）
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+try:
     import serial
     import serial.tools.list_ports
 except ImportError:
