@@ -126,7 +126,8 @@ static void network_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(5000));
         const int64_t now_ms = esp_timer_get_time() / 1000;
 
-        if (!s_wifi_connected && (now_ms - last_retry_ms) >= APP_WIFI_RETRY_INTERVAL_MS) {
+        if (s_creds_configured && !s_wifi_connected &&
+            (now_ms - last_retry_ms) >= APP_WIFI_RETRY_INTERVAL_MS) {
             ESP_LOGI(TAG, "尝试连接 WiFi（%s）……", s_ssid);
             esp_wifi_connect();
             last_retry_ms = now_ms;
@@ -150,10 +151,9 @@ esp_err_t network_init(void)
 {
     weather_service_init();
     load_credentials();
-    if (!s_creds_configured) {
-        return ESP_OK; /* 降级：不连接、不阻塞启动 */
-    }
 
+    /* WiFi 协议栈始终初始化：无凭据时处于"待配网"状态，
+     * BLE 配网（set_wifi）正是无凭据时的入口，不能跳过栈初始化。 */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGW(TAG, "NVS 空间不足/版本变更，重新格式化");
@@ -176,16 +176,23 @@ esp_err_t network_init(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                         network_event_handler, NULL, NULL));
 
-    wifi_config_t wc = {0};
-    strncpy((char *)wc.sta.ssid, s_ssid, sizeof(wc.sta.ssid) - 1);
-    strncpy((char *)wc.sta.password, s_password, sizeof(wc.sta.password) - 1);
-    wc.sta.threshold.authmode = WIFI_AUTH_OPEN; /* 开放/加密热点均可 */
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+
+    if (s_creds_configured) {
+        wifi_config_t wc = {0};
+        strncpy((char *)wc.sta.ssid, s_ssid, sizeof(wc.sta.ssid) - 1);
+        strncpy((char *)wc.sta.password, s_password, sizeof(wc.sta.password) - 1);
+        wc.sta.threshold.authmode = WIFI_AUTH_OPEN; /* 开放/加密热点均可 */
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+    }
     ESP_ERROR_CHECK(esp_wifi_start());
 
     xTaskCreate(network_task, "network", 12288, NULL, 3, NULL);
-    ESP_LOGI(TAG, "WiFi STA 已启动（SSID: %s），等待连接……", s_ssid);
+    if (s_creds_configured) {
+        ESP_LOGI(TAG, "WiFi STA 已启动（SSID: %s），等待连接……", s_ssid);
+    } else {
+        ESP_LOGI(TAG, "WiFi 栈已就绪（无凭据），等待 App 蓝牙配网……");
+    }
     return ESP_OK;
 }
 
@@ -208,8 +215,11 @@ esp_err_t network_set_credentials(const char *ssid, const char *password)
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wc);
     if (err == ESP_OK) {
         s_wifi_connected = false;
-        esp_wifi_disconnect(); /* 触发重连（network 任务按间隔重试） */
-        ESP_LOGI(TAG, "WiFi 凭据已更新（SSID: %s）", s_ssid);
+        esp_wifi_disconnect(); /* 若正连接旧网络则断开 */
+        esp_wifi_connect();    /* 立即发起连接（配网路径不等任务轮询） */
+        ESP_LOGI(TAG, "WiFi 凭据已更新（SSID: %s），立即尝试连接", s_ssid);
+    } else {
+        ESP_LOGE(TAG, "WiFi 配置设置失败：%s", esp_err_to_name(err));
     }
     return err;
 }
