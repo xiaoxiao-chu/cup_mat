@@ -126,6 +126,9 @@ esp_err_t bsp_lcd_init(void)
         .mode = 0,
         .spics_io_num = -1, /* 无片选 */
         .queue_size = 4,
+        /* 屏幕只写不读：跳过全双工 >26.7MHz 的读数据能力检查，
+         * 否则 40MHz 会报 "assigned clock speed not supported" */
+        .flags = SPI_DEVICE_NO_DUMMY,
     };
     err = spi_bus_add_device(LCD_HOST, &dev_cfg, &s_spi);
     if (err != ESP_OK) {
