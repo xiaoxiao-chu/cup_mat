@@ -28,3 +28,6 @@ tmp/
 # Python 缓存
 __pycache__/
 *.pyc
+
+# 实机测试日志（本地保留，不入库）
+tools/实机日志_*.txt
