@@ -45,7 +45,8 @@ struct storage_upload_s {
     uint16_t slot_id;
     uint32_t total_len;
     uint32_t written;
-    uint32_t crc;
+    uint32_t crc;       /* 载荷 CRC（资源头内的 crc32 字段） */
+    uint32_t full_crc;  /* 全文件 CRC（含 128 字节头，供 App 的 upload_verify 校验） */
     uint8_t  header[RES_HEADER_SIZE];
 };
 
@@ -336,6 +337,7 @@ esp_err_t storage_upload_begin(uint16_t slot_id, uint32_t total_len, storage_upl
     s_upload.total_len = total_len;
     s_upload.written = 0;
     s_upload.crc = RES_CRC32_INIT;
+    s_upload.full_crc = RES_CRC32_INIT;
 
     *out = &s_upload;
     return ESP_OK;
@@ -380,8 +382,18 @@ esp_err_t storage_upload_write(storage_upload_t *u, uint32_t offset, const void 
     }
 
     u->crc = crc;
+    u->full_crc = res_crc32_update(u->full_crc, data, len);
     u->written += (uint32_t)len;
     return ESP_OK;
+}
+
+esp_err_t storage_upload_verify(storage_upload_t *u, uint32_t expected_crc32)
+{
+    if (u == NULL || !u->busy) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint32_t crc = RES_CRC32_FINAL(u->full_crc);
+    return (crc == expected_crc32) ? ESP_OK : ESP_ERR_INVALID_CRC;
 }
 
 /* 丢弃临时文件并复位事务状态 */
@@ -570,9 +582,9 @@ static void settings_parse(const char *text, storage_settings_t *out)
                     settings_set_str(out->wifi_password, sizeof(out->wifi_password), val, &out->wifi_valid);
                 } else if (strcmp(key, "city") == 0) {
                     settings_set_str(out->city, sizeof(out->city), val, &out->city_valid);
-                } else if (strcmp(key, "countdown_index") == 0) {
-                    out->countdown_index = (uint8_t)num;
-                    out->countdown_valid = true;
+                } else if (strcmp(key, "interval_minutes") == 0) {
+                    out->interval_minutes = (uint16_t)(num < 5 ? 5 : (num > 180 ? 180 : num));
+                    out->interval_valid = true;
                 } else if (strcmp(key, "volume") == 0) {
                     out->volume = (uint8_t)(num < 0 ? 0 : (num > 100 ? 100 : num));
                     out->volume_valid = true;
@@ -712,9 +724,9 @@ esp_err_t storage_settings_write(const storage_settings_t *in)
     if (in->city_valid) {
         used += (size_t)snprintf(buf + used, sizeof(buf) - used, "city=%s\n", in->city);
     }
-    if (in->countdown_valid) {
-        snprintf(num, sizeof(num), "%u", (unsigned)in->countdown_index);
-        used += (size_t)snprintf(buf + used, sizeof(buf) - used, "countdown_index=%s\n", num);
+    if (in->interval_valid) {
+        snprintf(num, sizeof(num), "%u", (unsigned)in->interval_minutes);
+        used += (size_t)snprintf(buf + used, sizeof(buf) - used, "interval_minutes=%s\n", num);
     }
     if (in->volume_valid) {
         snprintf(num, sizeof(num), "%u", (unsigned)in->volume);
@@ -732,9 +744,6 @@ esp_err_t storage_settings_write(const storage_settings_t *in)
 
 /* ---------------- 兼容接口 ---------------- */
 
-/* 倒计时档位表：index -> 秒。档位划分待《功能参数清单》组内定稿后更新。 */
-static const unsigned s_countdown_table_s[] = { 15u * 60u, 30u * 60u, 45u * 60u, 60u * 60u, 90u * 60u };
-
 esp_err_t storage_read_countdown_s(unsigned *out_s)
 {
     if (out_s == NULL) {
@@ -742,9 +751,9 @@ esp_err_t storage_read_countdown_s(unsigned *out_s)
     }
 
     storage_settings_t st;
-    if (storage_settings_read(&st) == ESP_OK && st.countdown_valid &&
-        st.countdown_index < sizeof(s_countdown_table_s) / sizeof(s_countdown_table_s[0])) {
-        *out_s = s_countdown_table_s[st.countdown_index];
+    if (storage_settings_read(&st) == ESP_OK && st.interval_valid &&
+        st.interval_minutes >= 5 && st.interval_minutes <= 180) {
+        *out_s = (unsigned)st.interval_minutes * 60u;
         return ESP_OK;
     }
 

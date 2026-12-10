@@ -48,6 +48,12 @@ bool network_is_connected(void);
 /** @brief 系统时间是否已由 SNTP 同步（粗略判断：大于 2023 年） */
 bool network_time_valid(void);
 
+/** @brief 当前连接 IP 字符串（未连接返回空串） */
+const char *network_get_ip(void);
+
+/** @brief 当前 WiFi SSID（未配置返回空串） */
+const char *network_get_ssid(void);
+
 /** @brief 设置 WiFi 凭据并立即尝试连接（App 配网接口）。 */
 esp_err_t network_set_credentials(const char *ssid, const char *password);
 

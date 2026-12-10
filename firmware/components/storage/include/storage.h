@@ -29,17 +29,17 @@ typedef struct storage_upload_s storage_upload_t;
 
 /* 设置集合（与 cfg/setting.txt 的 key=value 行对应；valid 标注该项是否由用户设置过） */
 typedef struct {
-    char    wifi_ssid[33];
-    char    wifi_password[65];
-    char    city[33];
-    uint8_t countdown_index;
-    uint8_t volume;      /* 0~100 */
-    uint8_t brightness;  /* 0~100 */
-    bool    wifi_valid;
-    bool    city_valid;
-    bool    countdown_valid;
-    bool    volume_valid;
-    bool    brightness_valid;
+    char     wifi_ssid[33];
+    char     wifi_password[65];
+    char     city[33];
+    uint16_t interval_minutes; /* 提醒间隔（分钟，5~180，与 App 协议对齐） */
+    uint8_t  volume;           /* 0~100 */
+    uint8_t  brightness;       /* 0~100 */
+    bool     wifi_valid;
+    bool     city_valid;
+    bool     interval_valid;
+    bool     volume_valid;
+    bool     brightness_valid;
 } storage_settings_t;
 
 /* ---------------- 生命周期与容量 ---------------- */
@@ -75,6 +75,9 @@ esp_err_t storage_upload_begin(uint16_t slot_id, uint32_t total_len, storage_upl
 
 /** @brief 写入一块：offset 必须连续；数据可落在文件头/载荷任意位置。 */
 esp_err_t storage_upload_write(storage_upload_t *u, uint32_t offset, const void *data, size_t len);
+
+/** @brief 校验已接收数据的全文件 CRC32（App 的 upload_verify；不落地，可重复调用）。 */
+esp_err_t storage_upload_verify(storage_upload_t *u, uint32_t expected_crc32);
 
 /** @brief 完成上传：核对总长、校验文件头/尺寸/CRC 后原子替换生效。失败自动丢弃临时文件。 */
 esp_err_t storage_upload_finish(storage_upload_t *u);

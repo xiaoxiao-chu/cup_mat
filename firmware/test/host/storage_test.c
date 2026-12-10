@@ -153,14 +153,37 @@ static void test_upload_and_read(void)
     CHECK(memcmp(readback, text, n) == 0);
 }
 
+/* 2b. upload_verify 全文件 CRC 校验 */
+static void test_upload_verify(void)
+{
+    printf("[2b] 上传校验（verify）\n");
+    const char *text = "interval_minutes=30\n";
+    uint8_t file[256];
+    const size_t total = build_slot_file(file, sizeof(file), RES_SLOT_SETTINGS,
+                                         text, strlen(text), false);
+    const uint32_t full_crc = RES_CRC32_FINAL(res_crc32_update(RES_CRC32_INIT, file, total));
+
+    storage_upload_t *u = NULL;
+    CHECK(storage_upload_begin(RES_SLOT_SETTINGS, (uint32_t)total, &u) == ESP_OK);
+    CHECK(storage_upload_write(u, 0, file, total) == ESP_OK);
+    CHECK(storage_upload_verify(u, full_crc ^ 0xFFFFFFFFu) == ESP_ERR_INVALID_CRC);
+    CHECK(storage_upload_verify(u, full_crc) == ESP_OK);
+    CHECK(storage_upload_finish(u) == ESP_OK);
+
+    storage_settings_t st;
+    CHECK(storage_settings_read(&st) == ESP_OK);
+    CHECK(st.interval_valid && st.interval_minutes == 30);
+}
+
 /* 3. 设置读写与倒计时映射 */
 static void test_settings_roundtrip(void)
 {
     printf("[3] 设置读写\n");
     storage_settings_t st;
     CHECK(storage_settings_read(&st) == ESP_OK);
-    CHECK(st.volume_valid && st.volume == 60);
-    CHECK(st.brightness_valid && st.brightness == 40);
+    /* 设置文件已被 [2b] 用例覆盖为仅含 interval_minutes=30 */
+    CHECK(st.interval_valid && st.interval_minutes == 30);
+    CHECK(!st.volume_valid);
     CHECK(!st.city_valid);
 
     memset(&st, 0, sizeof(st));
@@ -168,8 +191,8 @@ static void test_settings_roundtrip(void)
     st.wifi_valid = true;
     st.volume = 75;
     st.volume_valid = true;
-    st.countdown_index = 2;
-    st.countdown_valid = true;
+    st.interval_minutes = 45;
+    st.interval_valid = true;
     CHECK(storage_settings_write(&st) == ESP_OK);
 
     storage_settings_t st2;
@@ -177,9 +200,10 @@ static void test_settings_roundtrip(void)
     CHECK(st2.volume_valid && st2.volume == 75);
     CHECK(st2.wifi_valid && strcmp(st2.wifi_ssid, "TestWifi") == 0);
 
+    CHECK(st2.interval_valid && st2.interval_minutes == 45);
     unsigned secs = 0;
     CHECK(storage_read_countdown_s(&secs) == ESP_OK);
-    CHECK(secs == 45u * 60u); /* 档位表 index 2 = 45 分钟 */
+    CHECK(secs == 45u * 60u);
 }
 
 /* 4. 异常拒收：坏 CRC / 非法槽位 / 超长 / 偏移错乱 / 头非法 */
@@ -279,6 +303,7 @@ int main(void)
 
     test_init_empty();
     test_upload_and_read();
+    test_upload_verify();
     test_settings_roundtrip();
     test_upload_reject();
     test_abort();

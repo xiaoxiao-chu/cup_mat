@@ -1,17 +1,20 @@
 /*
- * BLE 通信协议定义（对应《上位机软件设计》第七章协议草案）
+ * BLE 通信协议定义（v0.1，与 Android App 的 BleProtocolCodec.kt 字节级对齐）
  *
- * 传输模型：App 为主控方，杯垫为从机（NimBLE）。
- * GATT 服务（16 位自定义 UUID，SIG 未分配区间）：
- *   设备信息服务   0xFFE0：信息（读）        0xFFE1
- *   网络配置服务   0xFFE5：命令（写）        0xFFE6
- *                          结果（通知）      0xFFE7
- *   资源传输服务   0xFFF0：指令（写）        0xFFF1
- *                          应答与进度（通知）0xFFF2
+ * 该协议由上位机工程（app/SmartWaterCoaster）定义并已通过 ble_wifi_link 联调固件
+ * 真机验证，主固件自此对齐同一协议（2026-12-10 对齐改造）。
  *
- * 帧格式（全部小端）：
- *   [0xA5][0x5A][版本1][命令1][序号1][长度2][载荷 0~244][CRC32(4)=命令字..载荷]
- *   应答帧：命令字 = 请求命令 | 0x80，载荷首字节为错误码。
+ * 帧结构（多字节字段一律大端）：
+ *   [0..1]  魔数     0xAA 0x55
+ *   [2]     版本     0x01
+ *   [3]     帧类型   1=请求 2=响应 3=事件 4=数据块 5=数据应答
+ *   [4..5]  请求编号
+ *   [6..7]  载荷长度 N
+ *   [8..8+N) 载荷：UTF-8 JSON（控制类）或二进制（数据块）
+ *   [末2字节] CRC16-CCITT（初值 0xFFFF 多项式 0x1021，覆盖 0..7+N，即含帧头）
+ *
+ * GATT：服务 0xFFF0；0xFFF1 控制写入；0xFFF2 数据写入；0xFFF3 通知。
+ * 广播名：SmartCoaster-CAM；广播携带 0xFFF0 UUID。
  */
 #pragma once
 
@@ -21,38 +24,43 @@
 extern "C" {
 #endif
 
-#define BLE_FRAME_HEAD0          0xA5
-#define BLE_FRAME_HEAD1          0x5A
-#define BLE_PROTO_VERSION        1
-#define BLE_FRAME_MAX_PAYLOAD    244
-#define BLE_FRAME_OVERHEAD       11 /* 2 头 + 版本 + 命令 + 序号 + 2 长度 + 4 CRC */
+#define BLE_FRAME_MAGIC0      0xAA
+#define BLE_FRAME_MAGIC1      0x55
+#define BLE_PROTO_VERSION     0x01
+#define BLE_FRAME_OVERHEAD    10 /* 8 字节头 + 2 字节 CRC */
 
-/* 命令字（App -> 固件） */
-#define BLE_CMD_GET_DEV_INFO     0x01 /* 无载荷；应答载荷见 ble_service.c */
-#define BLE_CMD_CFG_NETWORK      0x02 /* [ssid_len:1][ssid][pass_len:1][pass][city_len:1][city] */
-#define BLE_CMD_UPLOAD_BEGIN     0x03 /* [slot:2][total_len:4] */
-#define BLE_CMD_UPLOAD_CHUNK     0x04 /* [offset:4][data...] */
-#define BLE_CMD_UPLOAD_FINISH    0x05 /* [slot:2] */
-#define BLE_CMD_UPLOAD_ABORT     0x06 /* [slot:2] */
+#define BLE_TYPE_CMD_REQ      0x01
+#define BLE_TYPE_CMD_RESP     0x02
+#define BLE_TYPE_EVENT        0x03
+#define BLE_TYPE_DATA_CHUNK   0x04
+#define BLE_TYPE_DATA_ACK     0x05
 
-/* 通知（固件 -> App） */
-#define BLE_CMD_PROGRESS_NTF     0x07 /* [offset:4][total:4]：已接收进度 */
-#define BLE_CMD_RESP_FLAG        0x80 /* 应答帧标志：cmd | 0x80 */
+/* 载荷上限：出站 device_info 响应约 800 字节 JSON */
+#define BLE_FRAME_MAX_PAYLOAD 850
 
-/* 协议错误码（资源规范第 8 节 + BLE 层补充） */
-#define BLE_EC_OK                0x00
-#define BLE_EC_SLOT_INVALID      0x01
-#define BLE_EC_TOO_LARGE         0x02
-#define BLE_EC_NO_SPACE          0x03
-#define BLE_EC_WRITE_FAIL        0x04
-#define BLE_EC_CRC_FAIL          0x05
-#define BLE_EC_BAD_HEADER        0x06
-#define BLE_EC_BUSY              0x07
-#define BLE_EC_BAD_FRAME         0x10
-#define BLE_EC_NOT_CONNECTED     0x12
+/* GATT UUID（16 位自定义） */
+#define BLE_SERVICE_UUID      0xFFF0
+#define BLE_CHR_CONTROL_UUID  0xFFF1
+#define BLE_CHR_DATA_UUID     0xFFF2
+#define BLE_CHR_NOTIFY_UUID   0xFFF3
 
-/* 设备信息应答载荷布局：MAC(6) | 固件主版本(1) | 次版本(1) | 槽位表版本(1) | 剩余空间(4) */
-#define BLE_DEV_INFO_PAYLOAD_LEN 13
+/* 设备标识 */
+#define BLE_DEVICE_NAME       "SmartCoaster-CAM"
+
+/* 协议错误码（与 App BleProtocolCodec 一致） */
+#define BLE_ERR_OK                   0
+#define BLE_ERR_INVALID_PARAM        1001
+#define BLE_ERR_INSUFFICIENT_STORAGE 1002
+#define BLE_ERR_VERIFICATION_FAILED  1003
+#define BLE_ERR_TRANSFER_BUSY        1004
+#define BLE_ERR_TASK_NOT_FOUND       1005
+#define BLE_ERR_SLOT_INVALID         1006
+#define BLE_ERR_WIFI_FAILED          1007
+#define BLE_ERR_DEVICE_REJECTED      1008
+
+/* 分块协商默认值（App capabilities.maxChunkBytes 默认 180） */
+#define BLE_DEFAULT_CHUNK_BYTES      180
+#define BLE_PREFERRED_MTU            247
 
 #ifdef __cplusplus
 }

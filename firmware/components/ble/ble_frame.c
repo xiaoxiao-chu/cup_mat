@@ -1,35 +1,36 @@
 /*
- * BLE 帧编解码与流式重组（纯逻辑实现）
+ * BLE 帧编解码、流式重组与数据块解析（纯逻辑实现）
  *
- * CRC32 与资源文件校验共用同一算法（IEEE 802.3），复用 storage 组件的
- * resource_format 模块。
+ * CRC16-CCITT-FALSE：初值 0xFFFF，多项式 0x1021，覆盖从魔数开始的全部字节。
  */
 #include "ble_frame.h"
 
 #include <string.h>
 
-#include "resource_format.h"
-
-static uint16_t rd16(const uint8_t *p)
+uint16_t ble_crc16(const uint8_t *data, size_t len)
 {
-    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (unsigned bit = 0; bit < 8; bit++) {
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        }
+    }
+    return crc;
 }
 
-static uint32_t rd32(const uint8_t *p)
+static uint16_t rd16be(const uint8_t *p)
 {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
-static void wr32(uint8_t *p, uint32_t v)
+static uint32_t rd32be(const uint8_t *p)
 {
-    p[0] = (uint8_t)(v & 0xFF);
-    p[1] = (uint8_t)((v >> 8) & 0xFF);
-    p[2] = (uint8_t)((v >> 16) & 0xFF);
-    p[3] = (uint8_t)((v >> 24) & 0xFF);
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-size_t ble_frame_encode(uint8_t *out, size_t cap, uint8_t cmd, uint8_t seq,
+size_t ble_frame_encode(uint8_t *out, size_t cap, uint8_t type, uint16_t req_id,
                         const void *payload, uint16_t len)
 {
     if (out == NULL || len > BLE_FRAME_MAX_PAYLOAD) {
@@ -39,21 +40,24 @@ size_t ble_frame_encode(uint8_t *out, size_t cap, uint8_t cmd, uint8_t seq,
     if (cap < total) {
         return 0;
     }
-
-    out[0] = BLE_FRAME_HEAD0;
-    out[1] = BLE_FRAME_HEAD1;
-    out[2] = BLE_PROTO_VERSION;
-    out[3] = cmd;
-    out[4] = seq;
-    out[5] = (uint8_t)(len & 0xFF);
-    out[6] = (uint8_t)(len >> 8);
-    if (len > 0 && payload != NULL) {
-        memcpy(out + 7, payload, len);
+    if (len > 0 && payload == NULL) {
+        return 0;
     }
 
-    /* CRC 覆盖"命令字..载荷"（偏移 3 起，长度 4 + len） */
-    const uint32_t crc = RES_CRC32_FINAL(res_crc32_update(RES_CRC32_INIT, out + 3, 4 + len));
-    wr32(out + 7 + len, crc);
+    out[0] = BLE_FRAME_MAGIC0;
+    out[1] = BLE_FRAME_MAGIC1;
+    out[2] = BLE_PROTO_VERSION;
+    out[3] = type;
+    out[4] = (uint8_t)(req_id >> 8);
+    out[5] = (uint8_t)(req_id & 0xFF);
+    out[6] = (uint8_t)(len >> 8);
+    out[7] = (uint8_t)(len & 0xFF);
+    if (len > 0) {
+        memcpy(out + 8, payload, len);
+    }
+    const uint16_t crc = ble_crc16(out, 8 + (size_t)len);
+    out[8 + len] = (uint8_t)(crc >> 8);
+    out[9 + len] = (uint8_t)(crc & 0xFF);
     return total;
 }
 
@@ -65,12 +69,12 @@ int ble_frame_parse(const uint8_t *buf, size_t len, ble_frame_t *out)
     if (len < BLE_FRAME_OVERHEAD) {
         return 0;
     }
-    if (buf[0] != BLE_FRAME_HEAD0 || buf[1] != BLE_FRAME_HEAD1 ||
+    if (buf[0] != BLE_FRAME_MAGIC0 || buf[1] != BLE_FRAME_MAGIC1 ||
         buf[2] != BLE_PROTO_VERSION) {
         return -1;
     }
 
-    const uint16_t plen = rd16(buf + 5);
+    const uint16_t plen = rd16be(buf + 6);
     if (plen > BLE_FRAME_MAX_PAYLOAD) {
         return -1;
     }
@@ -78,18 +82,15 @@ int ble_frame_parse(const uint8_t *buf, size_t len, ble_frame_t *out)
     if (len < total) {
         return 0;
     }
-
-    const uint32_t crc_calc = RES_CRC32_FINAL(res_crc32_update(RES_CRC32_INIT, buf + 3, 4 + plen));
-    if (rd32(buf + 7 + plen) != crc_calc) {
+    if (rd16be(buf + 8 + plen) != ble_crc16(buf, 8 + (size_t)plen)) {
         return -1;
     }
 
-    out->version = buf[2];
-    out->cmd = buf[3];
-    out->seq = buf[4];
+    out->type = buf[3];
+    out->req_id = rd16be(buf + 4);
     out->payload_len = plen;
     if (plen > 0) {
-        memcpy(out->payload, buf + 7, plen);
+        memcpy(out->payload, buf + 8, plen);
     }
     return (int)total;
 }
@@ -100,23 +101,24 @@ int ble_stream_feed(ble_stream_t *s, const uint8_t *data, size_t n, ble_frame_t 
         return -1;
     }
 
-    /* 缓冲溢出保护：丢弃最旧数据的一半，保持可重同步 */
+    /* 缓冲溢出保护：丢弃一半最旧数据，保留重新同步机会 */
     if (s->len + n > sizeof(s->buf)) {
-        const size_t drop = (s->len + n) - sizeof(s->buf) + sizeof(s->buf) / 2;
-        const size_t real_drop = (drop > s->len) ? s->len : drop;
-        memmove(s->buf, s->buf + real_drop, s->len - real_drop);
-        s->len -= real_drop;
+        const size_t over = s->len + n - sizeof(s->buf);
+        const size_t drop = (over + sizeof(s->buf) / 2 > s->len) ? s->len
+                                                                 : over + sizeof(s->buf) / 2;
+        memmove(s->buf, s->buf + drop, s->len - drop);
+        s->len -= drop;
     }
     if (n > 0) {
         memcpy(s->buf + s->len, data, n);
         s->len += n;
     }
 
-    /* 丢弃帧头之前的杂散字节 */
+    /* 定位帧头（0xAA 0x55） */
     size_t off = 0;
     while (off < s->len) {
-        if (s->buf[off] == BLE_FRAME_HEAD0) {
-            if (off + 1 >= s->len || s->buf[off + 1] == BLE_FRAME_HEAD1) {
+        if (s->buf[off] == BLE_FRAME_MAGIC0) {
+            if (off + 1 >= s->len || s->buf[off + 1] == BLE_FRAME_MAGIC1) {
                 break;
             }
         }
@@ -138,10 +140,42 @@ int ble_stream_feed(ble_stream_t *s, const uint8_t *data, size_t n, ble_frame_t 
         return 1;
     }
     if (r < 0) {
-        /* 帧损坏：丢弃首字节重新同步 */
         memmove(s->buf, s->buf + 1, s->len - 1);
         s->len -= 1;
         return -1;
     }
     return 0;
+}
+
+esp_err_t ble_frame_parse_data_chunk(const ble_frame_t *f, ble_data_chunk_t *out)
+{
+    if (f == NULL || out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (f->type != BLE_TYPE_DATA_CHUNK || f->payload_len < 1 + 10) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    const uint8_t id_len = f->payload[0];
+    if (id_len == 0 || id_len > 32) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    const size_t head_end = 1u + id_len + 10u;
+    if (head_end > f->payload_len) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    const uint8_t *meta = f->payload + 1 + id_len;
+    const uint16_t data_len = rd16be(meta + 8);
+    if (head_end + data_len != f->payload_len) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    memcpy(out->task_id, f->payload + 1, id_len);
+    out->task_id[id_len] = '\0';
+    out->sequence = rd32be(meta);
+    out->offset = rd32be(meta + 4);
+    out->data_len = data_len;
+    out->data = f->payload + head_end;
+    return ESP_OK;
 }

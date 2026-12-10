@@ -34,6 +34,7 @@ static bool s_creds_configured;
 static char s_ssid[33];
 static char s_password[65];
 static bool s_sntp_started;
+static char s_ip_str[16] = "";
 
 /* 时间有效性的粗略判断：大于 2023-01-01 */
 #define NET_TIME_VALID_EPOCH 1672531200
@@ -46,6 +47,16 @@ bool network_is_connected(void)
 bool network_time_valid(void)
 {
     return time(NULL) > NET_TIME_VALID_EPOCH;
+}
+
+const char *network_get_ip(void)
+{
+    return s_ip_str;
+}
+
+const char *network_get_ssid(void)
+{
+    return s_creds_configured ? s_ssid : "";
 }
 
 static void start_sntp(void)
@@ -73,11 +84,11 @@ static void network_event_handler(void *arg, esp_event_base_t base, int32_t id, 
             ESP_LOGW(TAG, "WiFi 断开");
         }
         s_wifi_connected = false;
+        s_ip_str[0] = '\0';
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
-        char ipstr[16];
-        esp_ip4addr_ntoa(&e->ip_info.ip, ipstr, sizeof(ipstr));
-        ESP_LOGI(TAG, "WiFi 已连接，IP: %s", ipstr);
+        esp_ip4addr_ntoa(&e->ip_info.ip, s_ip_str, sizeof(s_ip_str));
+        ESP_LOGI(TAG, "WiFi 已连接，IP: %s", s_ip_str);
         s_wifi_connected = true;
         start_sntp();
     }
