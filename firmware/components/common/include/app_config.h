@@ -47,7 +47,7 @@
 #define APP_WIFI_PASSWORD_DEFAULT   ""
 
 /* 默认城市（设置文件未提供时使用；Open-Meteo 地理解码支持中文城市名） */
-#define APP_CITY_DEFAULT            "Beijing"
+#define APP_CITY_DEFAULT            "武汉"
 
 /* 天气定时刷新周期（分钟）与 HTTP 超时（毫秒） */
 #define APP_WEATHER_REFRESH_MIN     30
