@@ -110,8 +110,12 @@ static esp_err_t geocode_city(const char *city)
     static char body[1024];
 
     url_encode(city, enc, sizeof(enc));
+    /* 使用 HTTP：Open-Meteo 的 HTTPS 证书已切换到 Let's Encrypt 新一代中间证书（YE2），
+     * ESP-IDF v5.4.5 内置根证书包不含该链，TLS 验证失败（Certificate matched but
+     * signature verification failed）。该接口为公开只读数据，HTTP 可接受；
+     * 后续如需恢复 HTTPS，应升级证书包或改用该 CA 的 PEM。 */
     snprintf(url, sizeof(url),
-             "https://geocoding-api.open-meteo.com/v1/search?name=%s&count=1&language=zh", enc);
+             "http://geocoding-api.open-meteo.com/v1/search?name=%s&count=1&language=zh", enc);
 
     ESP_LOGI(TAG, "地理解码：%s", city);
     esp_err_t err = http_get_text(url, body, sizeof(body));
@@ -163,7 +167,7 @@ esp_err_t weather_refresh(void)
         char url[288];
         static char body[1024];
         snprintf(url, sizeof(url),
-                 "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+                 "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
                  "&current=temperature_2m,weather_code&timezone=auto",
                  s_geo_lat, s_geo_lon);
         err = http_get_text(url, body, sizeof(body));
