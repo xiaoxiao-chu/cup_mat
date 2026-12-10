@@ -39,6 +39,27 @@
 
 static const char *TAG = "main";
 
+/* 温度缓存（温度采集任务每 30 秒刷新；供控制台与将来界面使用） */
+static volatile bool  s_temp_valid = false;
+static volatile float s_temp_c = 0.0f;
+
+static void temp_task(void *arg)
+{
+    (void)arg;
+    if (bsp_ds18b20_init() != ESP_OK) {
+        vTaskDelete(NULL);
+        return;
+    }
+    for (;;) {
+        float t = 0;
+        if (bsp_ds18b20_read_c(&t) == ESP_OK) {
+            s_temp_c = t;
+            s_temp_valid = true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(30000));
+    }
+}
+
 /*
  * 调试控制台任务（临时，仅为无外设阶段联调服务）
  * 在串口终端里输入单字符：
@@ -60,7 +81,7 @@ static void console_task(void *arg)
     ESP_ERROR_CHECK(uart_param_config(UART_NUM_0, &cfg));
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 256, 0, 0, NULL, 0));
 
-    ESP_LOGI(TAG, "控制台就绪：p=放杯  r=取杯  t=切换  s=状态  v=自检  b=试听  n=网络  w=天气  h=帮助");
+    ESP_LOGI(TAG, "控制台就绪：p=放杯  r=取杯  t=切换  s=状态  v=自检  b=试听  c=温度  n=网络  w=天气  h=帮助");
 
     uint8_t ch;
     while (true) {
@@ -140,8 +161,15 @@ static void console_task(void *arg)
                 ESP_LOGW(TAG, "天气刷新失败：检查 WiFi 是否已连接（敲 n 查看状态）");
             }
             break;
+        case 'c': case 'C':
+            if (s_temp_valid) {
+                ESP_LOGI(TAG, "当前温度：%.2f°C", (double)s_temp_c);
+            } else {
+                ESP_LOGW(TAG, "温度不可读（未接 DS18B20 或尚无读数）");
+            }
+            break;
         case 'h': case 'H':
-            ESP_LOGI(TAG, "p=放杯  r=取杯  t=切换  s=状态  v=外设自检  b=试听  n=网络状态  w=刷新天气  h=帮助（也可按板上 BOOT 键切换）");
+            ESP_LOGI(TAG, "p=放杯  r=取杯  t=切换  s=状态  v=外设自检  b=试听  c=温度  n=网络状态  w=刷新天气  h=帮助（也可按板上 BOOT 键切换）");
             break;
         default:
             break;
@@ -180,6 +208,9 @@ void app_main(void)
 
     /* 核心任务：检测与提醒处理（状态机） */
     control_task_start();
+
+    /* 温度采集（每 30 秒一次，供控制台 c 查询与将来界面显示） */
+    xTaskCreate(temp_task, "temp", 3072, NULL, 2, NULL);
 
     /* 调试控制台 */
     xTaskCreate(console_task, "console", 12288, NULL, 2, NULL); /* 12KB 栈：w 命令需容纳 TLS 握手 */

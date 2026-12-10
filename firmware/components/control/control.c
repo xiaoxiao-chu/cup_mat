@@ -11,6 +11,7 @@
 #include "light.h"
 #include "voice.h"
 #include "storage.h"
+#include "network.h"
 #include "screen.h"
 #include "app_config.h"
 
@@ -24,6 +25,22 @@ static const char *TAG = "control";
 static ctrl_logic_t s_logic;
 static volatile cup_run_state_t s_state_pub = CUP_STATE_IDLE;
 static volatile uint32_t s_remaining_pub = 0;
+
+/* 天气播报状态：天气类别变化（且不在提醒中）时播报晴/雨语音 */
+static int      s_last_weather_cls = -1;   /* -1 未知，0 晴，1 雨，2 其它（不播报） */
+static int64_t  s_last_weather_fetch = -1;
+
+/* WMO 代码归类：0/1 晴 -> 晴天语音；降水类 -> 雨天语音；其余不播报 */
+static int weather_classify(uint8_t wmo)
+{
+    if (wmo <= 1) {
+        return 0;
+    }
+    if ((wmo >= 51 && wmo <= 67) || (wmo >= 80 && wmo <= 82) || wmo >= 95) {
+        return 1;
+    }
+    return 2;
+}
 
 const char *control_state_name(cup_run_state_t state)
 {
@@ -99,6 +116,28 @@ static void control_task(void *arg)
         }
 
         light_tick(now_ms);
+
+        /* 天气播报：约每秒检查一次天气缓存；类别变化且不在提醒中时播报 */
+        static uint32_t last_weather_check = 0;
+        if ((uint32_t)(now_ms - last_weather_check) >= 1000) {
+            last_weather_check = now_ms;
+            weather_info_t wi;
+            if (weather_get(&wi) == ESP_OK && wi.valid &&
+                wi.fetched_at_s != s_last_weather_fetch) {
+                s_last_weather_fetch = wi.fetched_at_s;
+                const int cls = weather_classify(wi.wmo_code);
+                if (cls != s_last_weather_cls && cls != 2 &&
+                    s_logic.state != CUP_STATE_ALERTING) {
+                    voice_play_slot(cls == 0 ? VOICE_SLOT_WEATHER_SUNNY
+                                             : VOICE_SLOT_WEATHER_RAIN);
+                    ESP_LOGI(TAG, "天气播报：%s（%s %.1f°C）",
+                             cls == 0 ? "晴天语音" : "雨天语音",
+                             wi.city, (double)wi.temperature_c);
+                }
+                s_last_weather_cls = cls;
+            }
+        }
+
         vTaskDelay(pdMS_TO_TICKS(APP_CTRL_TASK_PERIOD_MS));
     }
 }
