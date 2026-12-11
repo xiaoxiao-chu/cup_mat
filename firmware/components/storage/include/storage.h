@@ -35,6 +35,10 @@ typedef struct {
     uint16_t interval_minutes; /* 提醒间隔（分钟，5~180，与 App 协议对齐） */
     uint8_t  volume;           /* 0~100 */
     uint8_t  brightness;       /* 0~100 */
+    uint8_t  light_mode;       /* 0=off,1=solid,2=rainbow,3=breathing,4=sparkle */
+    bool     night_enabled;
+    bool     light_mode_valid;
+    bool     night_valid;
     bool     wifi_valid;
     bool     city_valid;
     bool     interval_valid;
@@ -64,6 +68,7 @@ esp_err_t storage_read(storage_file_t *f, void *buf, size_t len, size_t *out_len
 
 /** @brief 关闭读取句柄并释放。 */
 esp_err_t storage_close(storage_file_t *f);
+esp_err_t storage_seek(storage_file_t *f, uint32_t offset);
 
 /* ---------------- 上传事务（蓝牙上传映射到此） ---------------- */
 
@@ -100,6 +105,9 @@ esp_err_t storage_settings_read(storage_settings_t *out);
 
 /** @brief 写入设置（内部按资源文件格式落盘，原子替换）。 */
 esp_err_t storage_settings_write(const storage_settings_t *in);
+
+/* Merge only valid fields while holding the configuration transaction lock. */
+esp_err_t storage_settings_update(const storage_settings_t *patch);
 
 /* ---------------- 兼容接口 ---------------- */
 

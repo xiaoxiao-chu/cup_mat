@@ -7,7 +7,7 @@ echo   Steps: flash firmware -^> run test sequence -^> save log
 echo   (All Chinese output is printed by Python)
 echo ==============================================
 echo.
-python "%~dp0tools\auto_verify.py" --flash
+python "%~dp0tools\auto_verify.py" --flash %*
 echo.
 if errorlevel 1 (
   echo [ERROR] See messages above. Common issues:

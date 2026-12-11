@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "network.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,8 @@ esp_err_t weather_parse_geocode(const char *json, float *lat, float *lon,
                                 char *name, size_t name_cap);
 
 /** @brief 解析实时天气响应：current.temperature_2m 与 current.weather_code。 */
+esp_err_t weather_parse_forecast(const char *json, weather_info_t *out);
+
 esp_err_t weather_parse_current(const char *json, float *temp_c, uint8_t *wmo_code);
 
 #ifdef __cplusplus

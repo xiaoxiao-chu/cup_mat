@@ -23,6 +23,8 @@ typedef struct {
     cup_run_state_t state;          /* 当前状态 */
     uint32_t countdown_s;           /* 配置的倒计时时长（秒） */
     uint32_t deadline_ms;           /* 计时截止时刻（毫秒，允许回绕） */
+    uint32_t alert_last_ms;
+    unsigned alert_play_count;
     uint32_t last_remaining_s;      /* 上次上报的剩余整秒数（避免重复上报） */
 } ctrl_logic_t;
 
@@ -31,11 +33,14 @@ enum {
     CTRL_FLAG_NONE              = 0,
     CTRL_FLAG_STATE_CHANGED     = 1u << 0, /* 状态发生迁移 */
     CTRL_FLAG_REMAINING_CHANGED = 1u << 1, /* 剩余整秒数变化（每秒一次） */
+    CTRL_FLAG_REPEAT_ALERT      = 1u << 3,
     CTRL_FLAG_TIMEOUT           = 1u << 2, /* 本次迁移由倒计时结束触发 */
 };
 
 /** @brief 初始化状态机（初始为待机） */
 void ctrl_logic_init(ctrl_logic_t *ctx, uint32_t countdown_s);
+/* Changes the configured duration without moving an active round's deadline. */
+void ctrl_logic_set_duration(ctrl_logic_t *ctx, uint32_t countdown_s);
 
 /** @brief 推进一步状态机。
  *  @param edge   本次轮询产生的放/取杯边沿事件（无事件传 CUP_EDGE_NONE）

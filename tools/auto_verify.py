@@ -8,7 +8,8 @@
 
 用法：
     python auto_verify.py             # 仅验证（不烧录）
-    python auto_verify.py --flash     # 先烧录 firmware_release 下的固件，再验证
+    python auto_verify.py --flash     # 校验并烧录 firmware/build/release，再采集日志
+    python auto_verify.py --check-package # 只检查烧录包及源码，不打开串口
     python auto_verify.py --port COM6 # 指定串口
 
 本板（ESP32 克隆板）串口脾气：
@@ -19,9 +20,12 @@
 import argparse
 import datetime
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
+
+from firmware_release import FIRMWARE, verify_release
 
 try:
     # 控制台/重定向统一 UTF-8，避免中文输出乱码（Python 3.7+）
@@ -30,12 +34,7 @@ try:
 except Exception:
     pass
 
-try:
-    import serial
-    import serial.tools.list_ports
-except ImportError:
-    print("缺少 pyserial，请先在命令行运行：pip install pyserial")
-    sys.exit(1)
+serial = None  # 仅在实际串口操作时加载，离线包校验不依赖 pyserial。
 
 BAUD = 115200
 
@@ -94,29 +93,48 @@ def send(s, cmd):
     s.write(cmd.encode())
 
 
-def do_flash(port):
-    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firmware_release")
-    boot = os.path.join(base, "bootloader.bin")
-    part = os.path.join(base, "partition-table.bin")
-    app = os.path.join(base, "cup_mat_fw.bin")
-    for p in (boot, part, app):
-        if not os.path.exists(p):
-            print("缺少固件文件：%s" % p)
-            return False
+def do_flash(port, base):
+    manifest = verify_release(base, require_current=True)
+    settings = manifest["flash_settings"]
     cmd = [sys.executable, "-m", "esptool", "--chip", "esp32", "-p", port, "-b", "460800",
            "--before", "default_reset", "--after", "no_reset",
-           "write_flash", "--flash_mode", "dio", "--flash_freq", "40m", "--flash_size", "4MB",
-           "0x1000", boot, "0x8000", part, "0x10000", app]
+           "write_flash", "--flash_mode", settings["flash_mode"], "--flash_freq", settings["flash_freq"],
+           "--flash_size", settings["flash_size"]]
+    for asset in sorted(manifest["assets"], key=lambda item: int(item["offset"], 16)):
+        cmd.extend([asset["offset"], str(Path(base) / asset["file"])])
     print("烧录中……")
     r = subprocess.run(cmd)
     return r.returncode == 0
 
 
 def main():
+    global serial
     ap = argparse.ArgumentParser()
     ap.add_argument("--flash", action="store_true", help="先烧录固件")
     ap.add_argument("--port", default=None, help="串口名，如 COM6")
+    ap.add_argument("--release-dir", type=Path, default=FIRMWARE / "build/release", help="带 manifest.json 的主固件包")
+    ap.add_argument("--check-package", action="store_true", help="只校验烧录文件和当前源码，不连接设备")
+    ap.add_argument("--wait-seconds", type=int, default=12, help="放杯后采集秒数；正式默认45分钟，不自动判定提醒通过")
     args = ap.parse_args()
+
+    if args.wait_seconds < 1:
+        ap.error("--wait-seconds 必须大于0")
+    if args.flash or args.check_package:
+        try:
+            manifest = verify_release(args.release_dir, require_current=True)
+        except (OSError, ValueError, KeyError) as error:
+            print("烧录包校验失败：%s\n请先运行 tools/firmware_release.py 构建打包。" % error)
+            return 1
+        print("烧录包及源码校验通过；编译器：%s；实机验证标记：%s" %
+              (manifest["compiler"], manifest["hardware_validated"]))
+        if args.check_package:
+            return 0
+    try:
+        import serial
+        import serial.tools.list_ports
+    except ImportError:
+        print("缺少 pyserial，请使用 ESP-IDF 环境，或运行：pip install pyserial")
+        return 1
 
     port = find_port(args.port)
     if not port:
@@ -125,7 +143,7 @@ def main():
     print("使用串口：%s" % port)
 
     if args.flash:
-        if not do_flash(port):
+        if not do_flash(port, args.release_dir):
             print("烧录失败，请检查接线与串口占用")
             return 1
         print("烧录完成")
@@ -147,13 +165,13 @@ def main():
             reset_chip(s)
             collect(s, f, "1. 开机日志（初始化 + 开机音效 + 蓝牙广播）", 15)
             send(s, "v")
-            collect(s, f, "2. 外设自检 v（七项，含屏幕闪烁）", 20)
+            collect(s, f, "2. 外设自检 v（未接外设或缺少屏幕资料会报告失败）", 20)
             send(s, "s")
             collect(s, f, "3. 状态查询 s", 2)
             send(s, "p")
-            collect(s, f, "4. 模拟放杯 p（倒计时进行中）", 12)
+            collect(s, f, "4. 模拟放杯 p（正式默认45分钟，演示模式受已保存设置覆盖）", args.wait_seconds)
             send(s, "s")
-            collect(s, f, "5. 状态查询 s（应已进入提醒中）", 2)
+            collect(s, f, "5. 状态查询 s（是否到时需按实际设定值判断）", 2)
             send(s, "b")
             collect(s, f, "6. 试听提示音 b", 3)
             send(s, "n")
@@ -170,7 +188,7 @@ def main():
             s.close()
         log_write(f, "\n===== 验证序列结束 =====\n")
 
-    print("\n完成！日志已保存：\n%s" % log_path)
+    print("\n日志采集完成（不等于全部验收通过）：\n%s" % log_path)
     return 0
 
 

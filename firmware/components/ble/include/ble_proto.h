@@ -36,7 +36,7 @@ extern "C" {
 #define BLE_TYPE_DATA_ACK     0x05
 
 /* 载荷上限：出站 device_info 响应约 800 字节 JSON */
-#define BLE_FRAME_MAX_PAYLOAD 850
+#define BLE_FRAME_MAX_PAYLOAD 2048
 
 /* GATT UUID（16 位自定义） */
 #define BLE_SERVICE_UUID      0xFFF0

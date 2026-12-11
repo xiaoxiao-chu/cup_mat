@@ -10,9 +10,11 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 
 static const char *TAG = "input";
 
+static QueueHandle_t s_events;
 static volatile input_key_t s_last_key = INPUT_KEY_NONE;
 static volatile uint16_t s_last_raw = 0;
 
@@ -88,6 +90,7 @@ static void input_task(void *arg)
                 stable = candidate;
                 s_last_key = stable;
                 if (stable != INPUT_KEY_NONE) {
+                    if (s_events) xQueueSend(s_events, &stable, 0);
                     ESP_LOGI(TAG, "按键事件：%s（raw=%u）",
                              key_name(stable), (unsigned)raw);
                 }
@@ -99,6 +102,8 @@ static void input_task(void *arg)
 
 esp_err_t input_init(void)
 {
+    s_events = xQueueCreate(8, sizeof(input_key_t));
+    if (!s_events) return ESP_ERR_NO_MEM;
     esp_err_t err = bsp_joystick_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "摇杆驱动初始化失败：%s", esp_err_to_name(err));
@@ -121,4 +126,7 @@ input_key_t input_get_last_key(void)
 uint16_t input_get_last_raw(void)
 {
     return s_last_raw;
+}
+bool input_poll_event(input_key_t *key) {
+    return key && s_events && xQueueReceive(s_events, key, 0) == pdTRUE;
 }

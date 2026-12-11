@@ -20,10 +20,20 @@
 extern "C" {
 #endif
 
+typedef struct {
+    char date[11];
+    float low_c, high_c;
+    uint8_t wmo_code;
+} weather_day_t;
+
 /* 天气信息（WMO 代码 -> 图标索引的映射见 weather_code.h） */
 typedef struct {
     bool     valid;
     float    temperature_c;
+    float    humidity_percent;
+    bool     humidity_valid;
+    unsigned day_count;
+    weather_day_t days[3];
     uint8_t  wmo_code;
     uint8_t  icon_index;   /* 0~39，对应资源槽位 W0~W39（ID 21~60） */
     char     city[33];
@@ -62,6 +72,7 @@ esp_err_t weather_refresh(void);
 
 /** @brief 读取天气缓存。未获取过返回 ESP_ERR_NOT_FOUND。 */
 esp_err_t weather_get(weather_info_t *out);
+void weather_invalidate(void);
 
 /** @brief 读取网络服务综合状态。 */
 void network_get_status(network_status_t *out);

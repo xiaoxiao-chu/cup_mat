@@ -139,7 +139,7 @@ object BleProtocolCodec {
 
     fun encodeFrame(msgType: Byte, reqId: Int, payload: ByteArray): ByteArray {
         require(reqId in 0..0xFFFF) { "reqId out of uint16 range: $reqId" }
-        require(payload.size <= 0xFFFF) { "payload too large: ${payload.size}" }
+        require(payload.size <= 2048) { "payload too large: ${payload.size}" }
 
         val totalSize = HEADER_SIZE + payload.size + FOOTER_SIZE
         val buffer = ByteBuffer.allocate(totalSize).order(ByteOrder.BIG_ENDIAN)
@@ -170,8 +170,8 @@ object BleProtocolCodec {
         chunkData: ByteArray
     ): ByteArray {
         val taskIdBytes = taskId.toByteArray(Charsets.UTF_8)
-        require(taskIdBytes.size <= 255) { "taskId too long: ${taskIdBytes.size}" }
-        require(chunkData.size <= 0xFFFF) { "chunkData too large: ${chunkData.size}" }
+        require(taskIdBytes.size in 1..32) { "taskId too long: ${taskIdBytes.size}" }
+        require(chunkData.size in 1..180) { "chunkData too large: ${chunkData.size}" }
 
         val out = ByteArrayOutputStream(1 + taskIdBytes.size + 4 + 4 + 2 + chunkData.size)
         out.write(taskIdBytes.size and 0xFF)
@@ -350,8 +350,8 @@ object BleProtocolCodec {
         val imgObj = data.optJSONObject("imageSpec")
         val imageSpec = if (imgObj != null) {
             ImageSpec(
-                widthPx = imgObj.optInt("widthPx", 240),
-                heightPx = imgObj.optInt("heightPx", 240),
+                widthPx = imgObj.optInt("widthPx", 428),
+                heightPx = imgObj.optInt("heightPx", 142),
                 format = runCatching { ImageFormat.valueOf(imgObj.optString("format", "RGB565")) }
                     .getOrDefault(ImageFormat.RGB565),
                 maxBytes = imgObj.optInt("maxBytes", 128 * 1024)
@@ -365,7 +365,7 @@ object BleProtocolCodec {
             AudioSpec(
                 format = runCatching { AudioFormat.valueOf(audObj.optString("format", "PCM_WAV")) }
                     .getOrDefault(AudioFormat.PCM_WAV),
-                sampleRateHz = audObj.optInt("sampleRateHz", 16_000),
+                sampleRateHz = audObj.optInt("sampleRateHz", 22_050),
                 bitsPerSample = audObj.optInt("bitsPerSample", 16),
                 channels = audObj.optInt("channels", 1),
                 maxDurationMs = audObj.optLong("maxDurationMs", 10_000L),
@@ -407,6 +407,14 @@ object BleProtocolCodec {
             storageFreeBytes = data.optLong("storageFreeBytes", 2L * 1024L * 1024L),
             wifiConnected = data.optBoolean("wifiConnected", false),
             wifiSsid = ssidRaw,
+            runState = data.optString("runState", "IDLE"),
+            remainingSeconds = data.optInt("remainingSeconds", 0),
+            internalTemperatureC = if (data.has("internalTemperatureC")) data.optDouble("internalTemperatureC").toFloat() else null,
+            overheat = data.optBoolean("overheat", false), displayReady = data.optBoolean("displayReady", false),
+            resourceStorageReady = data.optBoolean("resourceStorageReady", true),
+            weatherCity = data.optString("weatherCity").takeIf { it.isNotBlank() },
+            weatherTemperatureC = if (data.has("weatherTemperatureC")) data.optDouble("weatherTemperatureC").toFloat() else null,
+            humidityPercent = if (data.has("humidityPercent")) data.optDouble("humidityPercent").toFloat() else null,
             capabilities = capabilities
         )
     }
@@ -423,18 +431,31 @@ object BleProtocolCodec {
         return JSONObject().apply {
             put("cmd", CMD_SET_REMINDER)
             put("intervalMinutes", config.intervalMinutes)
+            put("volume", config.volume)
+            put("brightness", config.brightness)
+            put("lightMode", config.lightMode)
+            put("nightEnabled", config.nightEnabled)
+            put("city", config.city)
         }.toString()
     }
 
     fun buildReminderResponse(cmd: String, config: ReminderConfig): String {
         val data = JSONObject().apply {
             put("intervalMinutes", config.intervalMinutes)
+            put("volume", config.volume)
+            put("brightness", config.brightness)
+            put("lightMode", config.lightMode)
+            put("nightEnabled", config.nightEnabled)
+            put("city", config.city)
         }
         return buildSimpleOkResponse(cmd, data)
     }
 
     fun parseReminderConfig(data: JSONObject): ReminderConfig {
-        return ReminderConfig(intervalMinutes = data.optInt("intervalMinutes", 30))
+        return ReminderConfig(intervalMinutes = data.optInt("intervalMinutes", 45),
+            volume = data.optInt("volume", 80), brightness = data.optInt("brightness", 60),
+            lightMode = data.optInt("lightMode", 2), nightEnabled = data.optBoolean("nightEnabled", true),
+            city = data.optString("city", "武汉"))
     }
 
     // ==================== 4. set_wifi (严禁日志输出密码) ====================

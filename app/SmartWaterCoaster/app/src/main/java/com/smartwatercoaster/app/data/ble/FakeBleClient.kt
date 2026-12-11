@@ -88,8 +88,9 @@ class FakeBleClient(
         maxChunkBytes = config.defaultChunkSize
     )
 
-    private val storageTotalBytes: Long = 4L * 1024L * 1024L
-    private var reminderIntervalMinutes: Int = 30
+    private val storageTotalBytes: Long = 8L * 1024L * 1024L
+    private var reminderIntervalMinutes: Int = 45
+    private var reminderSettings = ReminderConfig(45)
     private var wifiConnected: Boolean = false
     private var wifiSsid: String? = null
 
@@ -124,7 +125,7 @@ class FakeBleClient(
         if (index < 3) {
             AudioSlotInfo(
                 slotIndex = index,
-                displayName = "提示音 ${index + 1}",
+                displayName = com.smartwatercoaster.app.media.ResourcePackageCodec.audioNames[index],
                 status = SlotStatus.DEFAULT_BUILTIN,
                 durationMs = 2_000L,
                 sizeBytes = 32L * 1024L
@@ -132,7 +133,7 @@ class FakeBleClient(
         } else {
             AudioSlotInfo(
                 slotIndex = index,
-                displayName = "提示音 ${index + 1}",
+                displayName = com.smartwatercoaster.app.media.ResourcePackageCodec.audioNames[index],
                 status = SlotStatus.EMPTY,
                 durationMs = 0L,
                 sizeBytes = 0L
@@ -151,6 +152,7 @@ class FakeBleClient(
         var verified: Boolean = false
     )
 
+    private val importedResources = mutableMapOf<Int, Long>()
     private var pendingUpload: PendingUploadSession? = null
     private val triggeredOnceTimeouts = mutableSetOf<Int>()
 
@@ -285,7 +287,7 @@ class FakeBleClient(
                 val interval = stateMutex.withLock { reminderIntervalMinutes }
                 emitControlResp(
                     frame.reqId,
-                    BleProtocolCodec.buildReminderResponse(cmd, ReminderConfig(interval))
+                    BleProtocolCodec.buildReminderResponse(cmd, reminderSettings.copy(intervalMinutes = interval))
                 )
             }
 
@@ -311,13 +313,17 @@ class FakeBleClient(
                     )
                     return
                 }
-                stateMutex.withLock { reminderIntervalMinutes = interval }
+                stateMutex.withLock { reminderIntervalMinutes = interval; reminderSettings = BleProtocolCodec.parseReminderConfig(reqJson) }
                 emitControlResp(
                     frame.reqId,
-                    BleProtocolCodec.buildReminderResponse(cmd, ReminderConfig(interval))
+                    BleProtocolCodec.buildReminderResponse(cmd, reminderSettings.copy(intervalMinutes = interval))
                 )
             }
 
+            "cancel_wifi" -> {
+                wifiJob?.cancel()
+                emitControlResp(frame.reqId, BleProtocolCodec.buildSimpleOkResponse(cmd))
+            }
             BleProtocolCodec.CMD_SET_WIFI -> {
                 // 安全约束：严禁输出 password
                 val ssid = reqJson.optString("ssid", "")
@@ -335,6 +341,7 @@ class FakeBleClient(
                     when (resourceType) {
                         ResourceType.IMAGE -> BleProtocolCodec.buildImageSlotsResponse(imageSlots.toList())
                         ResourceType.AUDIO -> BleProtocolCodec.buildAudioSlotsResponse(audioSlots.toList())
+                        ResourceType.RESOURCE -> BleProtocolCodec.buildSimpleOkResponse(cmd, JSONObject().put("slots", org.json.JSONArray()))
                     }
                 }
                 emitControlResp(frame.reqId, respJson)
@@ -454,6 +461,7 @@ class FakeBleClient(
             val validSlot = when (resourceType) {
                 ResourceType.IMAGE -> slotIndex in 0 until capabilities.imageSlotCount
                 ResourceType.AUDIO -> slotIndex in 0 until capabilities.audioSlotCount
+                ResourceType.RESOURCE -> slotIndex in 1..4 || slotIndex in 11..61
             }
             if (!validSlot) {
                 return@withLock BleProtocolCodec.buildErrorResponse(
@@ -467,8 +475,9 @@ class FakeBleClient(
             val existingSlotSize = when (resourceType) {
                 ResourceType.IMAGE -> imageSlots[slotIndex].sizeBytes
                 ResourceType.AUDIO -> audioSlots[slotIndex].sizeBytes
+                ResourceType.RESOURCE -> importedResources[slotIndex] ?: 0L
             }
-            val effectiveAvailable = currentFree + existingSlotSize
+            val effectiveAvailable = currentFree - 4096
 
             if (faultConfig.failInsufficientStorage || totalBytes.toLong() > effectiveAvailable) {
                 val extra = JSONObject().apply {
@@ -612,6 +621,7 @@ class FakeBleClient(
             }
 
             when (session.resourceType) {
+                ResourceType.RESOURCE -> importedResources[session.slotIndex] = session.totalBytes.toLong()
                 ResourceType.IMAGE -> {
                     val slotType = ImageSlotType.fromIndex(session.slotIndex)!!
                     imageSlots[session.slotIndex] = ImageSlotInfo(
@@ -655,7 +665,7 @@ class FakeBleClient(
     private fun calculateStorageFreeBytesLocked(): Long {
         val usedImages = imageSlots.sumOf { it.sizeBytes }
         val usedAudios = audioSlots.sumOf { it.sizeBytes }
-        return (storageTotalBytes - usedImages - usedAudios).coerceAtLeast(0L)
+        return (storageTotalBytes - usedImages - usedAudios - importedResources.values.sum()).coerceAtLeast(0L)
     }
 
     private fun buildCurrentDeviceInfo(): DeviceInfo {

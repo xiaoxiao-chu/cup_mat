@@ -26,6 +26,10 @@
 #include "ble_proto.h"
 #include "network.h"
 #include "storage.h"
+#include "voice.h"
+#include "control.h"
+#include "screen.h"
+#include "resource_format.h"
 
 #include "cJSON.h"
 #include "esp_err.h"
@@ -58,7 +62,7 @@ static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_notify_handle;
 static uint8_t  s_own_addr_type;
 static bool     s_subscribed;
-static uint32_t s_session = 1; /* 连接代数：断连后丢弃旧会话的发送 */
+static volatile uint32_t s_session = 1; /* 连接代数：断连后丢弃旧会话的发送 */
 static ble_stream_t s_stream;
 
 typedef struct {
@@ -67,7 +71,9 @@ typedef struct {
     uint8_t  bytes[BLE_FRAME_OVERHEAD + BLE_FRAME_MAX_PAYLOAD];
 } tx_msg_t;
 
-static QueueHandle_t s_work_q; /* ble_frame_t */
+typedef struct { uint32_t session; ble_frame_t frame; } work_msg_t;
+static QueueHandle_t s_work_q; /* work_msg_t; session prevents stale commands after reconnect */
+static uint32_t s_work_session;
 static QueueHandle_t s_out_q;  /* tx_msg_t */
 
 static char s_device_id[24];
@@ -76,11 +82,17 @@ static char s_device_id[24];
 static storage_upload_t *s_upload;
 static char     s_upload_task[33];
 static uint32_t s_upload_written;
+static uint32_t s_upload_crc;
+static bool s_upload_verified;
+static uint32_t s_last_chunk_offset, s_last_chunk_crc;
+static uint16_t s_last_chunk_len;
+static int64_t s_upload_activity_us;
 
 /* 配网进度事件（1 秒周期轮询） */
-static esp_timer_handle_t s_wifi_timer;
-static volatile int s_wifi_waiting;
-static int s_wifi_ticks;
+static bool s_wifi_waiting;
+static int64_t s_wifi_started_us;
+static storage_settings_t s_wifi_pending;
+static storage_settings_t s_wifi_previous;
 
 static int gap_event(struct ble_gap_event *event, void *arg);
 
@@ -94,7 +106,7 @@ bool ble_is_connected(void)
 static void enqueue_frame(uint32_t session, uint8_t type, uint16_t req_id,
                           const void *payload, uint16_t len)
 {
-    static tx_msg_t m; /* 仅由 ble_work / timer / tx 路径串行产生，静态省栈 */
+    tx_msg_t m; /* worker-local: no shared serialization buffer */
     if (s_out_q == NULL) {
         return;
     }
@@ -130,7 +142,7 @@ static void send_json_resp(uint16_t req_id, const char *cmd, bool ok, int code,
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (json != NULL) {
-        enqueue_frame(s_session, BLE_TYPE_CMD_RESP, req_id, json, (uint16_t)strlen(json));
+        enqueue_frame(s_work_session, BLE_TYPE_CMD_RESP, req_id, json, (uint16_t)strlen(json));
         cJSON_free(json);
     }
 }
@@ -169,7 +181,7 @@ static void send_wifi_event(const char *stage, const char *ssid, const char *ip,
     char *json = cJSON_PrintUnformatted(ev);
     cJSON_Delete(ev);
     if (json != NULL) {
-        enqueue_frame(s_session, BLE_TYPE_EVENT, 0, json, (uint16_t)strlen(json));
+        enqueue_frame(s_work_session, BLE_TYPE_EVENT, 0, json, (uint16_t)strlen(json));
         cJSON_free(json);
     }
 }
@@ -247,7 +259,9 @@ static void cmd_device_info(uint16_t req_id)
     char ver[24];
     snprintf(ver, sizeof(ver), "%d.%d.0", APP_FW_VERSION_MAJOR, APP_FW_VERSION_MINOR);
     cJSON_AddStringToObject(data, "firmwareVersion", ver);
-    cJSON_AddNumberToObject(data, "storageTotalBytes", 8.0 * 1024 * 1024);
+    cJSON_AddNumberToObject(data, "storageTotalBytes", storage_is_mounted() ? 8.0 * 1024 * 1024 : 0);
+    cJSON_AddBoolToObject(data, "resourceStorageReady", storage_is_mounted());
+    cJSON_AddNumberToObject(data, "resourceFormatVersion", 1);
     cJSON_AddNumberToObject(data, "storageFreeBytes", (double)free_bytes);
     cJSON_AddBoolToObject(data, "wifiConnected", network_is_connected());
     if (network_is_connected()) {
@@ -257,6 +271,23 @@ static void cmd_device_info(uint16_t req_id)
         if (network_get_ip()[0] != '\0') {
             cJSON_AddStringToObject(data, "ipAddress", network_get_ip());
         }
+    }
+
+    cup_run_state_t state; uint32_t remaining;
+    control_get_snapshot(&state, &remaining);
+    cJSON_AddStringToObject(data, "runState", state == CUP_STATE_IDLE ? "IDLE" : (state == CUP_STATE_COUNTING ? "COUNTING" : "ALERTING"));
+    cJSON_AddNumberToObject(data, "remainingSeconds", remaining);
+    float temperature; bool overheat;
+    if (screen_get_temperature(&temperature, &overheat)) cJSON_AddNumberToObject(data, "internalTemperatureC", (double)temperature);
+    cJSON_AddBoolToObject(data, "overheat", overheat);
+    cJSON_AddBoolToObject(data, "displayReady", screen_is_ready());
+    cJSON_AddBoolToObject(data, "timeValid", network_time_valid());
+    weather_info_t wi;
+    if (weather_get(&wi) == ESP_OK) {
+        cJSON_AddStringToObject(data, "weatherCity", wi.city);
+        cJSON_AddNumberToObject(data, "weatherTemperatureC", (double)wi.temperature_c);
+        cJSON_AddNumberToObject(data, "weatherCode", wi.wmo_code);
+        if (wi.humidity_valid) cJSON_AddNumberToObject(data, "humidityPercent", (double)wi.humidity_percent);
     }
 
     cJSON *img = json_data();
@@ -293,89 +324,127 @@ static void cmd_device_info(uint16_t req_id)
     send_ok(req_id, "get_device_info", data);
 }
 
+static cJSON *settings_json(const storage_settings_t *st)
+{
+    cJSON *data = json_data();
+    if (!data) return NULL;
+    cJSON_AddNumberToObject(data, "intervalMinutes", st->interval_valid ? st->interval_minutes : 45);
+    cJSON_AddNumberToObject(data, "volume", st->volume_valid ? st->volume : 80);
+    cJSON_AddNumberToObject(data, "brightness", st->brightness_valid ? st->brightness : 60);
+    cJSON_AddNumberToObject(data, "lightMode", st->light_mode_valid ? st->light_mode : 2);
+    cJSON_AddBoolToObject(data, "nightEnabled", st->night_valid ? st->night_enabled : true);
+    cJSON_AddStringToObject(data, "city", st->city_valid ? st->city : APP_CITY_DEFAULT);
+    cJSON_AddStringToObject(data, "appliesTo", "next_cycle");
+    return data;
+}
+
 static void cmd_get_reminder(uint16_t req_id)
 {
-    storage_settings_t st;
-    uint16_t interval = 30;
-    if (storage_settings_read(&st) == ESP_OK && st.interval_valid) {
-        interval = st.interval_minutes;
-    }
-    cJSON *data = json_data();
-    if (data != NULL) {
-        cJSON_AddNumberToObject(data, "intervalMinutes", interval);
-    }
-    send_ok(req_id, "get_reminder", data);
+    storage_settings_t st = {0};
+    storage_settings_read(&st);
+    send_ok(req_id, "get_reminder", settings_json(&st));
+}
+
+static bool json_integer(const cJSON *v, int low, int high)
+{
+    return cJSON_IsNumber(v) && v->valuedouble == (double)v->valueint &&
+           v->valueint >= low && v->valueint <= high;
 }
 
 static void cmd_set_reminder(uint16_t req_id, const cJSON *req)
 {
     const cJSON *jv = cJSON_GetObjectItemCaseSensitive(req, "intervalMinutes");
-    if (!cJSON_IsNumber(jv)) {
-        send_err(req_id, "set_reminder", BLE_ERR_INVALID_PARAM, "缺少 intervalMinutes");
+    if (!json_integer(jv, 5, 180) || jv->valueint % 5) {
+        send_err(req_id, "set_reminder", BLE_ERR_INVALID_PARAM, "提醒间隔须为5~180分钟、5分钟步进");
         return;
     }
-    const int interval = jv->valueint;
-    if (interval < 5 || interval > 180) {
-        send_err(req_id, "set_reminder", BLE_ERR_INVALID_PARAM, "提醒间隔须在 5~180 分钟");
-        return;
+    storage_settings_t patch = {0};
+    patch.interval_minutes = (uint16_t)jv->valueint;
+    patch.interval_valid = true;
+    const char *keys[] = {"volume", "brightness", "lightMode"};
+    for (int i = 0; i < 3; ++i) {
+        jv = cJSON_GetObjectItemCaseSensitive(req, keys[i]);
+        if (!jv) continue;
+        if (!json_integer(jv, 0, i == 2 ? 4 : 100)) {
+            send_err(req_id, "set_reminder", BLE_ERR_INVALID_PARAM, "设置值超出范围"); return;
+        }
+        if (i == 0) { patch.volume = (uint8_t)jv->valueint; patch.volume_valid = true; }
+        if (i == 1) { patch.brightness = (uint8_t)jv->valueint; patch.brightness_valid = true; }
+        if (i == 2) { patch.light_mode = (uint8_t)jv->valueint; patch.light_mode_valid = true; }
     }
-
-    storage_settings_t st;
-    if (storage_settings_read(&st) != ESP_OK) {
-        memset(&st, 0, sizeof(st));
+    jv = cJSON_GetObjectItemCaseSensitive(req, "nightEnabled");
+    if (jv) {
+        if (!cJSON_IsBool(jv)) { send_err(req_id, "set_reminder", BLE_ERR_INVALID_PARAM, "夜间模式须为布尔值"); return; }
+        patch.night_enabled = cJSON_IsTrue(jv); patch.night_valid = true;
     }
-    st.interval_minutes = (uint16_t)interval;
-    st.interval_valid = true;
-    esp_err_t err = storage_settings_write(&st);
-    if (err != ESP_OK) {
-        send_err(req_id, "set_reminder", BLE_ERR_DEVICE_REJECTED, "设备存储不可用");
-        return;
+    jv = cJSON_GetObjectItemCaseSensitive(req, "city");
+    if (jv) {
+        if (!cJSON_IsString(jv) || !jv->valuestring[0] || strlen(jv->valuestring) > 32 || strpbrk(jv->valuestring, "\r\n")) {
+            send_err(req_id, "set_reminder", BLE_ERR_INVALID_PARAM, "城市须为1~32字节"); return;
+        }
+        strcpy(patch.city, jv->valuestring); patch.city_valid = true;
     }
-    cJSON *data = json_data();
-    if (data != NULL) {
-        cJSON_AddNumberToObject(data, "intervalMinutes", interval);
+    if (storage_settings_update(&patch) != ESP_OK) {
+        send_err(req_id, "set_reminder", BLE_ERR_DEVICE_REJECTED, "设置保存失败，未确认生效"); return;
     }
-    send_ok(req_id, "set_reminder", data);
+    storage_settings_t st = {0}; storage_settings_read(&st);
+    if (st.volume_valid) voice_set_volume(st.volume);
+    if (patch.city_valid) weather_invalidate();
+    send_ok(req_id, "set_reminder", settings_json(&st));
 }
 
 static void cmd_set_wifi(uint16_t req_id, const cJSON *req)
 {
     const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(req, "ssid");
     const cJSON *pass = cJSON_GetObjectItemCaseSensitive(req, "password");
-    if (!cJSON_IsString(ssid) || !cJSON_IsString(pass) ||
-        ssid->valuestring[0] == '\0' || strlen(ssid->valuestring) > 32 ||
-        strlen(pass->valuestring) > 63) {
-        send_err(req_id, "set_wifi", BLE_ERR_INVALID_PARAM,
-                 "网络名称须为 1-32 字节，密码须为 0-63 字节");
-        return;
+    if (!cJSON_IsString(ssid) || !cJSON_IsString(pass) || !ssid->valuestring[0] ||
+        strlen(ssid->valuestring) > 32 || strlen(pass->valuestring) > 63 ||
+        (pass->valuestring[0] && strlen(pass->valuestring) < 8) ||
+        strpbrk(ssid->valuestring, "\r\n") || strpbrk(pass->valuestring, "\r\n")) {
+        send_err(req_id, "set_wifi", BLE_ERR_INVALID_PARAM, "网络名称1~32字节，密码为空或8~63字节"); return;
     }
-
-    /* 持久化（读-改-写，保留其它设置）并触发连接 */
-    storage_settings_t st;
-    if (storage_settings_read(&st) != ESP_OK) {
-        memset(&st, 0, sizeof(st));
+    if (s_wifi_waiting) { send_err(req_id, "set_wifi", BLE_ERR_TRANSFER_BUSY, "已有配网请求进行中"); return; }
+    memset(&s_wifi_pending, 0, sizeof(s_wifi_pending));
+    memset(&s_wifi_previous, 0, sizeof(s_wifi_previous));
+    storage_settings_read(&s_wifi_previous);
+    strcpy(s_wifi_pending.wifi_ssid, ssid->valuestring);
+    strcpy(s_wifi_pending.wifi_password, pass->valuestring);
+    s_wifi_pending.wifi_valid = true;
+    if (network_set_credentials(ssid->valuestring, pass->valuestring) != ESP_OK) {
+        memset(&s_wifi_pending, 0, sizeof(s_wifi_pending));
+        send_err(req_id, "set_wifi", BLE_ERR_WIFI_FAILED, "无法启动网络连接"); return;
     }
-    strncpy(st.wifi_ssid, ssid->valuestring, sizeof(st.wifi_ssid) - 1);
-    strncpy(st.wifi_password, pass->valuestring, sizeof(st.wifi_password) - 1);
-    st.wifi_valid = true;
-    const esp_err_t werr = storage_settings_write(&st);
-    const esp_err_t nerr = network_set_credentials(ssid->valuestring, pass->valuestring);
-    if (nerr != ESP_OK) {
-        send_err(req_id, "set_wifi", BLE_ERR_DEVICE_REJECTED, "WiFi 模块未初始化");
-        return;
-    }
-    if (werr != ESP_OK) {
-        ESP_LOGW(TAG, "WiFi 凭据未能写入设置文件（存储不可用），本次连接仍将进行");
-    }
-
     send_json_resp(req_id, "set_wifi", true, BLE_ERR_OK, "Accepted", NULL);
     send_wifi_event("accepted", ssid->valuestring, NULL, 0, "请求已接受");
     send_wifi_event("connecting", ssid->valuestring, NULL, 0, "正在连接");
+    s_wifi_started_us = esp_timer_get_time(); s_wifi_waiting = true;
+}
 
-    s_wifi_ticks = 0;
-    s_wifi_waiting = 1;
-    esp_timer_stop(s_wifi_timer);
-    esp_timer_start_periodic(s_wifi_timer, 1000 * 1000);
+static void restore_previous_wifi(void)
+{
+    network_set_credentials(s_wifi_previous.wifi_valid ? s_wifi_previous.wifi_ssid : "",
+                            s_wifi_previous.wifi_valid ? s_wifi_previous.wifi_password : "");
+    memset(&s_wifi_pending, 0, sizeof(s_wifi_pending));
+    s_wifi_waiting = false;
+}
+
+static void wifi_progress(void)
+{
+    if (!s_wifi_waiting) return;
+    if (network_is_connected()) {
+        send_wifi_event("connected", s_wifi_pending.wifi_ssid, network_get_ip(), 0, "已获取IP");
+        esp_err_t err = storage_settings_update(&s_wifi_pending);
+        if (err == ESP_OK) {
+            send_wifi_event("saved", s_wifi_pending.wifi_ssid, NULL, 0, "配置已持久保存");
+            memset(&s_wifi_pending, 0, sizeof(s_wifi_pending)); s_wifi_waiting = false;
+        } else {
+            send_wifi_event("failed", NULL, NULL, BLE_ERR_DEVICE_REJECTED, "网络已连接但保存失败，恢复原配置");
+            restore_previous_wifi();
+        }
+    } else if (esp_timer_get_time() - s_wifi_started_us >= 30000000) {
+        send_wifi_event("failed", NULL, NULL, BLE_ERR_WIFI_FAILED, "连接超时，原配置保留");
+        restore_previous_wifi();
+    }
 }
 
 static void cmd_get_slots(uint16_t req_id, const cJSON *req)
@@ -416,7 +485,8 @@ static void cmd_get_slots(uint16_t req_id, const cJSON *req)
             storage_slot_query(slot_id, &exists, &len);
             cJSON *item = json_data();
             char dname[20];
-            snprintf(dname, sizeof(dname), "提示音 %d", i + 1);
+            static const char *names[] = {"开机提示", "放下水杯", "倒计时到时", "拿起水杯", "晴天提醒", "雨天提醒", "饮水提醒", "早晨提醒", "午间提醒", "晚间提醒"};
+            snprintf(dname, sizeof(dname), "%s", names[i]);
             cJSON_AddNumberToObject(item, "slotIndex", i);
             cJSON_AddStringToObject(item, "displayName", dname);
             /* V1~V4 未上传时由内置提示音兜底 */
@@ -454,6 +524,11 @@ static bool slot_id_from_request(const char *res_type, int slot_index, uint16_t 
         *slot_id = (uint16_t)(11 + slot_index);
         return true;
     }
+    if (strcmp(res_type, "RESOURCE") == 0 && slot_index >= 1 && slot_index <= 61) {
+        resource_slot_t meta; char path[40];
+        *slot_id = (uint16_t)slot_index;
+        return resource_slot_resolve(*slot_id, &meta, path, sizeof(path));
+    }
     return false;
 }
 
@@ -470,8 +545,11 @@ static void cmd_upload_start(uint16_t req_id, const cJSON *req)
     const cJSON *jslot = cJSON_GetObjectItemCaseSensitive(req, "slotIndex");
     const cJSON *jtotal = cJSON_GetObjectItemCaseSensitive(req, "totalBytes");
 
+    const cJSON *start_crc = cJSON_GetObjectItemCaseSensitive(req, "crc32");
     if (task_id == NULL || strlen(task_id) == 0 || strlen(task_id) > 32 ||
-        res_type == NULL || !cJSON_IsNumber(jslot) || !cJSON_IsNumber(jtotal)) {
+        res_type == NULL || !json_integer(jslot, 0, 61) || !json_integer(jtotal, 128, 2 * 1024 * 1024) ||
+        !cJSON_IsNumber(start_crc) || !(start_crc->valuedouble >= 0 && start_crc->valuedouble <= 4294967295.0) ||
+        (double)(uint32_t)start_crc->valuedouble != start_crc->valuedouble) {
         send_err(req_id, "upload_start", BLE_ERR_INVALID_PARAM, "上传参数不完整");
         return;
     }
@@ -503,6 +581,9 @@ static void cmd_upload_start(uint16_t req_id, const cJSON *req)
     strncpy(s_upload_task, task_id, sizeof(s_upload_task) - 1);
     s_upload_task[sizeof(s_upload_task) - 1] = '\0';
     s_upload_written = 0;
+    s_upload_crc = cJSON_IsNumber(start_crc) ? (uint32_t)(uint64_t)start_crc->valuedouble : 0;
+    s_upload_verified = false; s_last_chunk_len = 0;
+    s_upload_activity_us = esp_timer_get_time();
 
     cJSON *data = json_data();
     if (data != NULL) {
@@ -528,8 +609,12 @@ static void handle_data_chunk(const ble_frame_t *f)
     }
 
     int code = BLE_ERR_OK;
-    /* 幂等：重复到达的块直接确认 */
-    if (chunk.offset + chunk.data_len <= s_upload_written) {
+    uint32_t chunk_crc = RES_CRC32_FINAL(res_crc32_update(RES_CRC32_INIT, chunk.data, chunk.data_len));
+    if (chunk.data_len == 0 || chunk.data_len > BLE_DEFAULT_CHUNK_BYTES) {
+        send_err(f->req_id, "upload_chunk", BLE_ERR_INVALID_PARAM, "数据块长度无效"); return;
+    }
+    s_upload_activity_us = esp_timer_get_time();
+    if (s_last_chunk_len && chunk.offset == s_last_chunk_offset && chunk.data_len == s_last_chunk_len && chunk_crc == s_last_chunk_crc) {
         ESP_LOGW(TAG, "重复数据块（offset=%u），已忽略", (unsigned)chunk.offset);
     } else if (chunk.offset != s_upload_written) {
         code = BLE_ERR_INVALID_PARAM;
@@ -538,6 +623,8 @@ static void handle_data_chunk(const ble_frame_t *f)
                                                    chunk.data_len);
         if (err == ESP_OK) {
             s_upload_written += chunk.data_len;
+            s_last_chunk_offset = chunk.offset; s_last_chunk_len = chunk.data_len; s_last_chunk_crc = chunk_crc;
+            s_upload_verified = false;
         } else {
             code = code_from_err(err);
         }
@@ -556,7 +643,8 @@ static void cmd_upload_verify(uint16_t req_id, const cJSON *req)
 {
     const char *task_id = json_string(req, "taskId");
     const cJSON *jcrc = cJSON_GetObjectItemCaseSensitive(req, "crc32");
-    if (task_id == NULL || !cJSON_IsNumber(jcrc)) {
+    if (task_id == NULL || !cJSON_IsNumber(jcrc) || !(jcrc->valuedouble >= 0 && jcrc->valuedouble <= 4294967295.0) ||
+        (double)(uint32_t)jcrc->valuedouble != jcrc->valuedouble) {
         send_err(req_id, "upload_verify", BLE_ERR_INVALID_PARAM, "校验参数不完整");
         return;
     }
@@ -566,7 +654,9 @@ static void cmd_upload_verify(uint16_t req_id, const cJSON *req)
     }
 
     const uint32_t expected = (uint32_t)(uint64_t)jcrc->valuedouble;
-    const esp_err_t err = storage_upload_verify(s_upload, expected);
+    const esp_err_t err = expected == s_upload_crc ? storage_upload_verify(s_upload, expected) : ESP_ERR_INVALID_CRC;
+    s_upload_verified = err == ESP_OK;
+    s_upload_activity_us = esp_timer_get_time();
     if (err != ESP_OK) {
         send_err(req_id, "upload_verify", code_from_err(err), "文件校验失败（CRC 不匹配）");
         return;
@@ -590,6 +680,7 @@ static void cmd_upload_commit(uint16_t req_id, const cJSON *req)
         return;
     }
 
+    if (!s_upload_verified) { send_err(req_id, "upload_commit", BLE_ERR_VERIFICATION_FAILED, "请先完成上传校验"); return; }
     const esp_err_t err = storage_upload_finish(s_upload);
     s_upload = NULL;
     s_upload_task[0] = '\0';
@@ -660,6 +751,9 @@ static void handle_frame(const ble_frame_t *f)
         cmd_set_reminder(f->req_id, req);
     } else if (strcmp(c, "set_wifi") == 0) {
         cmd_set_wifi(f->req_id, req);
+    } else if (strcmp(c, "cancel_wifi") == 0) {
+        if (s_wifi_waiting) restore_previous_wifi();
+        send_ok(f->req_id, "cancel_wifi", NULL);
     } else if (strcmp(c, "get_slots") == 0) {
         cmd_get_slots(f->req_id, req);
     } else if (strcmp(c, "upload_start") == 0) {
@@ -679,31 +773,23 @@ static void handle_frame(const ble_frame_t *f)
 static void ble_work_task(void *arg)
 {
     (void)arg;
-    ble_frame_t f;
+    static work_msg_t work;
+    uint32_t active_session = s_session;
     for (;;) {
-        if (xQueueReceive(s_work_q, &f, portMAX_DELAY) != pdTRUE) {
-            continue;
+        bool received = xQueueReceive(s_work_q, &work, pdMS_TO_TICKS(250)) == pdTRUE;
+        if (active_session != s_session) {
+            if (s_upload) { storage_upload_abort(s_upload); s_upload = NULL; }
+            if (s_wifi_waiting) restore_previous_wifi();
+            active_session = s_session;
         }
-        handle_frame(&f);
-    }
-}
-
-static void wifi_timer_cb(void *arg)
-{
-    (void)arg;
-    if (!s_wifi_waiting) {
-        return;
-    }
-    if (network_is_connected()) {
-        send_wifi_event("connected", network_get_ssid(), network_get_ip(), 0, "已连接");
-        send_wifi_event("saved", network_get_ssid(), NULL, 0, "配置已保存");
-        s_wifi_waiting = 0;
-        esp_timer_stop(s_wifi_timer);
-    } else if (++s_wifi_ticks >= 30) {
-        send_wifi_event("failed", NULL, NULL, BLE_ERR_WIFI_FAILED,
-                        "连接超时，请检查网络名称与密码");
-        s_wifi_waiting = 0;
-        esp_timer_stop(s_wifi_timer);
+        s_work_session = active_session;
+        if (received && work.session == active_session) handle_frame(&work.frame);
+        if (active_session != s_session) continue;
+        wifi_progress();
+        if (s_upload && esp_timer_get_time() - s_upload_activity_us > 30000000) {
+            storage_upload_abort(s_upload); s_upload = NULL; s_upload_task[0] = '\0';
+            ESP_LOGW(TAG, "上传超时，已清理临时文件");
+        }
     }
 }
 
@@ -730,10 +816,12 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_UNLIKELY;
     }
 
+    static work_msg_t work;
     int r = ble_stream_feed(&s_stream, data, len, &frame);
-    while (r == 1) {
-        if (xQueueSend(s_work_q, &frame, 0) != pdTRUE) {
-            ESP_LOGW(TAG, "命令队列已满，丢弃一帧");
+    while (r != 0) {
+        if (r == 1) {
+            work.session = s_session; work.frame = frame;
+            if (xQueueSend(s_work_q, &work, 0) != pdTRUE) return BLE_ATT_ERR_INSUFFICIENT_RES;
         }
         r = ble_stream_feed(&s_stream, NULL, 0, &frame);
     }
@@ -776,15 +864,7 @@ static void disconnect_cleanup(void)
     if (s_out_q != NULL) {
         xQueueReset(s_out_q);
     }
-    if (s_upload != NULL) {
-        storage_upload_abort(s_upload); /* 断连丢弃未完成上传 */
-        s_upload = NULL;
-        s_upload_task[0] = '\0';
-    }
-    s_wifi_waiting = 0;
-    if (s_wifi_timer != NULL) {
-        esp_timer_stop(s_wifi_timer);
-    }
+    /* Worker observes the session change, then cancels uploads/provisioning in task context. */
 }
 
 static void advertise(void)
@@ -896,17 +976,11 @@ esp_err_t ble_service_init(void)
     snprintf(s_device_id, sizeof(s_device_id), "CAM-%02X%02X%02X%02X%02X%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
-    s_work_q = xQueueCreate(4, sizeof(ble_frame_t));
-    s_out_q = xQueueCreate(6, sizeof(tx_msg_t));
+    s_work_q = xQueueCreate(3, sizeof(work_msg_t));
+    s_out_q = xQueueCreate(3, sizeof(tx_msg_t));
     if (s_work_q == NULL || s_out_q == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    const esp_timer_create_args_t targs = {
-        .callback = wifi_timer_cb,
-        .name = "ble_wifi_prog",
-    };
-    esp_timer_create(&targs, &s_wifi_timer);
-
     err = nimble_port_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "NimBLE 初始化失败：%s", esp_err_to_name(err));
@@ -928,7 +1002,7 @@ esp_err_t ble_service_init(void)
         return ESP_FAIL;
     }
 
-    xTaskCreate(ble_work_task, "ble_work", 8192, NULL, 4, NULL);
+    xTaskCreate(ble_work_task, "ble_work", 12288, NULL, 4, NULL);
     xTaskCreate(ble_tx_task, "ble_tx", 4096, NULL, 4, NULL);
     nimble_port_freertos_init(host_task);
 

@@ -4,7 +4,8 @@ import com.smartwatercoaster.app.core.common.AppError
 
 enum class ResourceType {
     IMAGE,
-    AUDIO
+    AUDIO,
+    RESOURCE
 }
 
 /** 固定 4 个图片槽位 */

@@ -27,6 +27,7 @@ static const char *TAG = "weather";
 
 static SemaphoreHandle_t s_lock;
 static weather_info_t    s_info;
+static portMUX_TYPE s_info_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* 地理编码缓存（城市不变则不重复查询） */
 static bool s_geo_valid;
@@ -91,9 +92,8 @@ static esp_err_t http_get_text(const char *url, char *buf, size_t cap)
     size_t total = 0;
     while (total < cap - 1) {
         const int r = esp_http_client_read(client, buf + total, cap - 1 - total);
-        if (r <= 0) {
-            break;
-        }
+        if (r < 0) { esp_http_client_cleanup(client); return ESP_FAIL; }
+        if (r == 0) break;
         total += (size_t)r;
     }
     buf[total] = '\0';
@@ -164,33 +164,27 @@ esp_err_t weather_refresh(void)
             }
         }
 
-        char url[288];
-        static char body[1024];
+        char url[512];
+        static char body[4096];
         snprintf(url, sizeof(url),
                  "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-                 "&current=temperature_2m,weather_code&timezone=auto",
+                 "&current=temperature_2m,relative_humidity_2m,weather_code"
+                 "&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=3&timezone=auto",
                  s_geo_lat, s_geo_lon);
         err = http_get_text(url, body, sizeof(body));
         if (err != ESP_OK) {
             break;
         }
 
-        float temp = 0;
-        uint8_t code = 0;
-        err = weather_parse_current(body, &temp, &code);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "天气 JSON 解析失败");
-            break;
-        }
-
-        s_info.valid = true;
-        s_info.temperature_c = temp;
-        s_info.wmo_code = code;
-        s_info.icon_index = weather_wmo_to_icon(code);
-        strncpy(s_info.city, city, sizeof(s_info.city) - 1);
-        s_info.city[sizeof(s_info.city) - 1] = '\0';
-        s_info.fetched_at_s = (int64_t)time(NULL);
-
+        weather_info_t updated;
+        err = weather_parse_forecast(body, &updated);
+        if (err != ESP_OK) break;
+        updated.icon_index = weather_wmo_to_icon(updated.wmo_code);
+        strncpy(updated.city, city, sizeof(updated.city) - 1);
+        updated.fetched_at_s = (int64_t)time(NULL);
+        portENTER_CRITICAL(&s_info_mux); s_info = updated; portEXIT_CRITICAL(&s_info_mux);
+        float temp = updated.temperature_c;
+        uint8_t code = updated.wmo_code;
         ESP_LOGI(TAG, "天气：%s %.1f°C，%s（图标索引 %u，资源槽位 W%u）",
                  city, temp, weather_wmo_desc(code),
                  (unsigned)s_info.icon_index, (unsigned)s_info.icon_index);
@@ -209,9 +203,12 @@ esp_err_t weather_get(weather_info_t *out)
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_info.valid) {
-        return ESP_ERR_NOT_FOUND;
-    }
+    portENTER_CRITICAL(&s_info_mux);
     *out = s_info;
-    return ESP_OK;
+    portEXIT_CRITICAL(&s_info_mux);
+    return out->valid ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+void weather_invalidate(void) {
+    portENTER_CRITICAL(&s_info_mux); s_info.valid = false; portEXIT_CRITICAL(&s_info_mux);
 }

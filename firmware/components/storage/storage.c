@@ -22,6 +22,10 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#ifdef ESP_PLATFORM
+#include "nvs.h"
+#include "nvs_flash.h"
+#endif
 
 static const char *TAG = "storage";
 
@@ -34,6 +38,7 @@ extern const ff_diskio_impl_t *storage_platform_diskio(void);
 
 struct storage_file_s {
     FIL      fil;
+    uint32_t payload_len;
     uint32_t remain;   /* 载荷剩余字节 */
     uint16_t slot_id;
 };
@@ -73,7 +78,11 @@ static esp_err_t mount_volume(void)
         return ESP_OK;
     }
 
-    /* 空片或卷损坏：自动格式化重建（资源缺失由上层提示重新上传） */
+    if (fr != FR_NO_FILESYSTEM) {
+        ESP_LOGE(TAG, "挂载失败 %d，保留现有介质，不自动擦除", (int)fr);
+        return ESP_FAIL;
+    }
+    /* 仅空片/未格式化介质创建文件系统；I/O 错误不触发格式化。 */
     ESP_LOGW(TAG, "文件系统挂载失败（FRESULT=%d），尝试格式化重建", (int)fr);
     /* FM_SFD：整片 Flash 作为一个卷（无 MBR 分区表），与 f_mount 的挂载方式一致。
      * n_root=128：FAT12/16 的根目录项数必须是"每扇区项数"（4096/32=128）的整数倍，
@@ -116,6 +125,45 @@ static esp_err_t ensure_dirs(void)
     return ESP_OK;
 }
 
+/* FAT rename does not overwrite. Keep the previous file until installation succeeds.
+ * A per-slot backup also makes the rename window recoverable on the next boot. */
+static esp_err_t replace_file(const char *tmp, const char *target, uint16_t slot_id)
+{
+    char backup[40];
+    snprintf(backup, sizeof(backup), "%u:/upload/slot_%u.bak", (unsigned)s_pdrv, (unsigned)slot_id);
+    FILINFO fi;
+    if (f_stat(backup, &fi) == FR_OK) {
+        if (f_stat(target, &fi) != FR_OK) {
+            if (f_rename(backup, target) != FR_OK) return ESP_FAIL;
+        } else if (f_unlink(backup) != FR_OK) return ESP_FAIL;
+    }
+    bool had_old = f_stat(target, &fi) == FR_OK;
+    if (had_old && f_rename(target, backup) != FR_OK) return ESP_FAIL;
+    if (f_rename(tmp, target) != FR_OK) {
+        if (had_old && f_rename(backup, target) != FR_OK)
+            ESP_LOGE(TAG, "旧资源保留在备份，重启后恢复：%u", (unsigned)slot_id);
+        return ESP_FAIL;
+    }
+    if (had_old) f_unlink(backup);
+    return ESP_OK;
+}
+
+static void recover_replacements(void)
+{
+    for (uint16_t id = 1; id <= RES_SLOT_SETTINGS; ++id) {
+        resource_slot_t meta;
+        char rel[32], target[40], backup[40];
+        if (!resource_slot_resolve(id, &meta, rel, sizeof(rel))) continue;
+        make_path(target, sizeof(target), rel);
+        snprintf(backup, sizeof(backup), "%u:/upload/slot_%u.bak", (unsigned)s_pdrv, (unsigned)id);
+        FILINFO fi;
+        if (f_stat(backup, &fi) != FR_OK) continue;
+        if (f_stat(target, &fi) == FR_OK) f_unlink(backup);
+        else if (f_rename(backup, target) != FR_OK)
+            ESP_LOGE(TAG, "恢复槽位 %u 失败，保留备份", (unsigned)id);
+    }
+}
+
 static void cleanup_upload_tmp(void)
 {
     char path[32];
@@ -130,9 +178,18 @@ static void cleanup_upload_tmp(void)
 esp_err_t storage_init(void)
 {
     if (s_mounted) {
-        return ESP_OK; /* 幂等 */
+        if (!s_upload.busy) recover_replacements();
+        return ESP_OK; /* 幂等，并恢复可识别的替换残留 */
     }
 
+    if (s_settings_lock == NULL) {
+        s_settings_lock = xSemaphoreCreateRecursiveMutex();
+        if (s_settings_lock == NULL) return ESP_ERR_NO_MEM;
+    }
+#ifdef ESP_PLATFORM
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err != ESP_OK) return nvs_err; /* 不静默擦除已保存配置 */
+#endif
     esp_err_t err = storage_platform_init();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "外部 Flash 不可用（%s），存储服务降级（语音/图片功能不可用）",
@@ -153,10 +210,11 @@ esp_err_t storage_init(void)
     }
 
     ensure_dirs();          /* 失败仅记录，不清空挂载状态 */
+    recover_replacements();
     cleanup_upload_tmp();
 
     if (s_settings_lock == NULL) {
-        s_settings_lock = xSemaphoreCreateMutex();
+        s_settings_lock = xSemaphoreCreateRecursiveMutex();
     }
 
     size_t missing = 0;
@@ -245,6 +303,7 @@ esp_err_t storage_open_read(uint16_t slot_id, storage_file_t **out)
         if (err != ESP_OK) {
             break;
         }
+        f->payload_len = h.payload_len;
         f->remain = h.payload_len;
         f->slot_id = slot_id;
         *out = f;
@@ -279,6 +338,14 @@ esp_err_t storage_read(storage_file_t *f, void *buf, size_t len, size_t *out_len
     if (out_len != NULL) {
         *out_len = br;
     }
+    return ESP_OK;
+}
+
+esp_err_t storage_seek(storage_file_t *f, uint32_t offset)
+{
+    if (!f || offset > f->payload_len) return ESP_ERR_INVALID_ARG;
+    if (f_lseek(&f->fil, RES_HEADER_SIZE + offset) != FR_OK) return ESP_FAIL;
+    f->remain = f->payload_len - offset;
     return ESP_OK;
 }
 
@@ -392,8 +459,25 @@ esp_err_t storage_upload_verify(storage_upload_t *u, uint32_t expected_crc32)
     if (u == NULL || !u->busy) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (u->written != u->total_len) return ESP_ERR_INVALID_SIZE;
     const uint32_t crc = RES_CRC32_FINAL(u->full_crc);
     return (crc == expected_crc32) ? ESP_OK : ESP_ERR_INVALID_CRC;
+}
+
+static uint32_t wav_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static bool validate_wav_upload(uint32_t payload_len) {
+    char path[40]; make_path(path, sizeof(path), "upload/tmp.bin");
+    FIL f; UINT got = 0; uint8_t wav[44];
+    if (f_open(&f, path, FA_READ) != FR_OK) return false;
+    bool ok = f_lseek(&f, RES_HEADER_SIZE) == FR_OK && f_read(&f, wav, sizeof(wav), &got) == FR_OK && got == sizeof(wav);
+    f_close(&f);
+    return ok && memcmp(wav, "RIFF", 4) == 0 && memcmp(wav + 8, "WAVEfmt ", 8) == 0 &&
+        memcmp(wav + 36, "data", 4) == 0 && wav_u32(wav + 4) == payload_len - 8 &&
+        wav_u32(wav + 16) == 16 && wav[20] == 1 && !wav[21] && wav[22] == 1 && !wav[23] &&
+        wav_u32(wav + 24) == 22050 && wav_u32(wav + 28) == 44100 && wav[32] == 2 && !wav[33] &&
+        wav[34] == 16 && !wav[35] && wav_u32(wav + 40) == payload_len - 44 && (payload_len - 44) % 2 == 0;
 }
 
 /* 丢弃临时文件并复位事务状态 */
@@ -446,6 +530,10 @@ esp_err_t storage_upload_finish(storage_upload_t *u)
             break;
         }
 
+        if (h.file_type == RES_TYPE_WAV && !validate_wav_upload(h.payload_len)) {
+            result = ESP_ERR_INVALID_RESPONSE; break;
+        }
+
         /* 载荷 CRC 校验 */
         const uint32_t crc = RES_CRC32_FINAL(u->crc);
         if (crc != h.crc32) {
@@ -455,19 +543,10 @@ esp_err_t storage_upload_finish(storage_upload_t *u)
             break;
         }
 
-        /* 原子替换：删除旧文件后重命名（失败窗口极小，见设计 5.7 掉电一致性表） */
-        char tmp[32];
-        char target[40];
+        char tmp[32], target[40];
         make_path(tmp, sizeof(tmp), "upload/tmp.bin");
         make_path(target, sizeof(target), rel);
-        FILINFO fi;
-        if (f_stat(target, &fi) == FR_OK) {
-            f_unlink(target);
-        }
-        if (f_rename(tmp, target) != FR_OK) {
-            ESP_LOGE(TAG, "重命名生效失败（%s）", rel);
-            break;
-        }
+        if (replace_file(tmp, target, u->slot_id) != ESP_OK) break;
         result = ESP_OK;
     } while (0);
 
@@ -588,6 +667,12 @@ static void settings_parse(const char *text, storage_settings_t *out)
                 } else if (strcmp(key, "volume") == 0) {
                     out->volume = (uint8_t)(num < 0 ? 0 : (num > 100 ? 100 : num));
                     out->volume_valid = true;
+                } else if (strcmp(key, "light_mode") == 0) {
+                    out->light_mode = (uint8_t)(num < 0 ? 0 : (num > 4 ? 4 : num));
+                    out->light_mode_valid = true;
+                } else if (strcmp(key, "night_enabled") == 0) {
+                    out->night_enabled = num != 0;
+                    out->night_valid = true;
                 } else if (strcmp(key, "brightness") == 0) {
                     out->brightness = (uint8_t)(num < 0 ? 0 : (num > 100 ? 100 : num));
                     out->brightness_valid = true;
@@ -605,17 +690,29 @@ static void settings_parse(const char *text, storage_settings_t *out)
     }
 }
 
-esp_err_t storage_settings_read(storage_settings_t *out)
+static esp_err_t settings_read_unlocked(storage_settings_t *out)
 {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out, 0, sizeof(*out));
+#ifdef ESP_PLATFORM
+    nvs_handle_t handle;
+    esp_err_t ne = nvs_open("cupmat_cfg", NVS_READONLY, &handle);
+    if (ne == ESP_OK) {
+        char text[1024];
+        size_t size = sizeof(text);
+        ne = nvs_get_str(handle, "settings", text, &size);
+        nvs_close(handle);
+        if (ne == ESP_OK) { settings_parse(text, out); return ESP_OK; }
+    }
+    if (ne != ESP_ERR_NVS_NOT_FOUND) return ne;
+#endif
     if (!s_mounted) {
-        return ESP_ERR_INVALID_STATE;
+        return ESP_ERR_NOT_FOUND;
     }
     if (s_settings_lock != NULL) {
-        xSemaphoreTake(s_settings_lock, portMAX_DELAY); /* 共享静态缓冲，串行化 */
+        xSemaphoreTakeRecursive(s_settings_lock, portMAX_DELAY); /* 共享静态缓冲，串行化 */
     }
 
     esp_err_t err = ESP_OK;
@@ -648,12 +745,13 @@ esp_err_t storage_settings_read(storage_settings_t *out)
     } while (0);
 
     if (s_settings_lock != NULL) {
-        xSemaphoreGive(s_settings_lock);
+        xSemaphoreGiveRecursive(s_settings_lock);
     }
     return err;
 }
 
 /* 按资源文件格式写入一个槽位文件（本地可信数据，仅用于设置等系统写入） */
+#ifndef ESP_PLATFORM
 static esp_err_t write_slot_file(uint16_t slot_id, const void *payload, size_t len)
 {
     resource_slot_t meta;
@@ -672,7 +770,7 @@ static esp_err_t write_slot_file(uint16_t slot_id, const void *payload, size_t l
 
     char tmp[32];
     char target[40];
-    make_path(tmp, sizeof(tmp), "upload/tmp.bin");
+    make_path(tmp, sizeof(tmp), "upload/settings.tmp");
     make_path(target, sizeof(target), rel);
 
     FIL fil;
@@ -692,25 +790,32 @@ static esp_err_t write_slot_file(uint16_t slot_id, const void *payload, size_t l
         return ESP_FAIL;
     }
 
-    FILINFO fi;
-    if (f_stat(target, &fi) == FR_OK) {
-        f_unlink(target);
-    }
-    if (f_rename(tmp, target) != FR_OK) {
+    if (replace_file(tmp, target, slot_id) != ESP_OK) {
         f_unlink(tmp);
         return ESP_FAIL;
     }
     return ESP_OK;
 }
 
-esp_err_t storage_settings_write(const storage_settings_t *in)
+#endif
+
+static esp_err_t settings_write_unlocked(const storage_settings_t *in)
 {
     if (in == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_mounted) {
-        return ESP_ERR_INVALID_STATE;
-    }
+#ifndef ESP_PLATFORM
+    if (!s_mounted) return ESP_ERR_INVALID_STATE;
+#endif
+
+    if ((in->interval_valid && (in->interval_minutes < 5 || in->interval_minutes > 180 || in->interval_minutes % 5)) ||
+        (in->volume_valid && in->volume > 100) || (in->brightness_valid && in->brightness > 100) ||
+        (in->light_mode_valid && in->light_mode > 4) ||
+        (in->wifi_valid && (strnlen(in->wifi_ssid, sizeof(in->wifi_ssid)) >= sizeof(in->wifi_ssid) ||
+         strnlen(in->wifi_password, sizeof(in->wifi_password)) >= sizeof(in->wifi_password) ||
+         strpbrk(in->wifi_ssid, "\r\n") || strpbrk(in->wifi_password, "\r\n"))) ||
+        (in->city_valid && (strnlen(in->city, sizeof(in->city)) >= sizeof(in->city) || strpbrk(in->city, "\r\n"))))
+        return ESP_ERR_INVALID_ARG;
 
     /* 只写出已设置的字段：未设置项不出现在文件里（读回时保持"未设置"语义） */
     char buf[1024];
@@ -736,10 +841,69 @@ esp_err_t storage_settings_write(const storage_settings_t *in)
         snprintf(num, sizeof(num), "%u", (unsigned)in->brightness);
         used += (size_t)snprintf(buf + used, sizeof(buf) - used, "brightness=%s\n", num);
     }
+    if (in->light_mode_valid) used += (size_t)snprintf(buf + used, sizeof(buf) - used, "light_mode=%u\n", (unsigned)in->light_mode);
+    if (in->night_valid) used += (size_t)snprintf(buf + used, sizeof(buf) - used, "night_enabled=%u\n", in->night_enabled ? 1u : 0u);
     if (used >= sizeof(buf)) {
         return ESP_ERR_INVALID_SIZE;
     }
+#ifdef ESP_PLATFORM
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("cupmat_cfg", NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_str(handle, "settings", buf);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    return err;
+#else
     return write_slot_file(RES_SLOT_SETTINGS, buf, used);
+#endif
+}
+
+esp_err_t storage_settings_read(storage_settings_t *out)
+{
+    if (s_settings_lock) xSemaphoreTakeRecursive(s_settings_lock, portMAX_DELAY);
+    esp_err_t err = settings_read_unlocked(out);
+    if (s_settings_lock) xSemaphoreGiveRecursive(s_settings_lock);
+    return err;
+}
+
+esp_err_t storage_settings_write(const storage_settings_t *in)
+{
+    if (s_settings_lock) xSemaphoreTakeRecursive(s_settings_lock, portMAX_DELAY);
+    esp_err_t err = settings_write_unlocked(in);
+    if (s_settings_lock) xSemaphoreGiveRecursive(s_settings_lock);
+    return err;
+}
+
+esp_err_t storage_settings_update(const storage_settings_t *patch)
+{
+    if (!patch) return ESP_ERR_INVALID_ARG;
+    if (s_settings_lock) xSemaphoreTakeRecursive(s_settings_lock, portMAX_DELAY);
+    storage_settings_t merged;
+    esp_err_t err = settings_read_unlocked(&merged);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND
+#ifdef ESP_PLATFORM
+        && err != ESP_ERR_NVS_NOT_FOUND
+#endif
+    ) goto done;
+    if (err != ESP_OK) memset(&merged, 0, sizeof(merged));
+    if (patch->wifi_valid) {
+        memcpy(merged.wifi_ssid, patch->wifi_ssid, sizeof(merged.wifi_ssid));
+        memcpy(merged.wifi_password, patch->wifi_password, sizeof(merged.wifi_password));
+        merged.wifi_valid = true;
+    }
+    if (patch->city_valid) { memcpy(merged.city, patch->city, sizeof(merged.city)); merged.city_valid = true; }
+#define MERGE(field, valid) if (patch->valid) { merged.field = patch->field; merged.valid = true; }
+    MERGE(interval_minutes, interval_valid)
+    MERGE(volume, volume_valid)
+    MERGE(brightness, brightness_valid)
+    MERGE(light_mode, light_mode_valid)
+    MERGE(night_enabled, night_valid)
+#undef MERGE
+    err = settings_write_unlocked(&merged);
+done:
+    if (s_settings_lock) xSemaphoreGiveRecursive(s_settings_lock);
+    return err;
 }
 
 /* ---------------- 兼容接口 ---------------- */
@@ -757,6 +921,6 @@ esp_err_t storage_read_countdown_s(unsigned *out_s)
         return ESP_OK;
     }
 
-    *out_s = APP_COUNTDOWN_DEFAULT_S;
+    *out_s = APP_DEMO_MODE ? 10u : APP_COUNTDOWN_DEFAULT_S;
     return ESP_OK;
 }

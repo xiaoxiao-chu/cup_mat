@@ -393,6 +393,7 @@ fun UploadProgressCard(
     val slotLabel = when (progress.resourceType) {
         ResourceType.IMAGE -> progress.slotIndex?.let { "图片槽位 #${it + 1}" } ?: "图片资源"
         ResourceType.AUDIO -> progress.slotIndex?.let { "音频槽位 #${it + 1}" } ?: "音频资源"
+        ResourceType.RESOURCE -> progress.displayName.ifBlank { "资源导入" }
         null -> "资源上传"
     }
     val stateLabel = uploadStateLabel(progress.state)

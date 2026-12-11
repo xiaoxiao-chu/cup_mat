@@ -1,5 +1,6 @@
 package com.smartwatercoaster.app.feature.resources
 
+import com.smartwatercoaster.app.media.ResourcePackageCodec
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -182,6 +183,27 @@ class ResourceViewModel(
         }
     }
 
+    fun importResource(bytes: ByteArray) {
+        if (!_uiState.value.isConnected || _uiState.value.uploadProgress.isActive) return
+        viewModelScope.launch {
+            try {
+                val metadata = ResourcePackageCodec.inspect(bytes)
+                val request = UploadTaskRequest(resourceType = ResourceType.RESOURCE, slotIndex = metadata.slotId,
+                    payloadBytes = bytes, crc32 = ResourcePackageCodec.crc32(bytes), displayName = metadata.title)
+                when (val result = uploadManager.startUpload(request)) {
+                    is AppResult.Success -> Unit
+                    is AppResult.Error -> _uiState.update { it.copy(errorMessage = result.error.message) }
+                }
+            } catch (e: IllegalArgumentException) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "资源文件无效") }
+            } catch (e: IllegalStateException) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "资源文件无效") }
+            }
+        }
+    }
+
+    fun showImportError(message: String) { _uiState.update { it.copy(errorMessage = message) } }
+
     fun selectTab(tab: ResourceTab) {
         _uiState.update { it.copy(selectedTab = tab) }
     }
@@ -307,7 +329,7 @@ class ResourceViewModel(
                 )
             }
 
-            val spec = _uiState.value.imageSpec
+            val spec = ResourcePackageCodec.imageSpec(draft.slotType.slotIndex)
             val processed = when (val processResult = imageProcessor.processImage(draft.sourceUri, draft.cropRect, spec)) {
                 is AppResult.Success -> processResult.data
                 is AppResult.Error -> {
@@ -324,7 +346,7 @@ class ResourceViewModel(
             }
 
             val freeBytes = _uiState.value.storageFreeBytes
-            when (val validation = imageProcessor.validateImage(processed, spec, freeBytes)) {
+            when (val validation = imageProcessor.validateImage(processed, spec.copy(maxBytes = spec.maxBytes - ResourcePackageCodec.HEADER_SIZE), (freeBytes - ResourcePackageCodec.HEADER_SIZE - 4096).coerceAtLeast(0))) {
                 is AppResult.Success -> Unit
                 is AppResult.Error -> {
                     _uiState.update { state ->
@@ -344,11 +366,12 @@ class ResourceViewModel(
                 state.copy(imageEditDraft = null, errorMessage = null, successMessage = null)
             }
 
+            val packaged = ResourcePackageCodec.image(draft.slotType.slotIndex, processed.encodedBytes)
             val request = UploadTaskRequest(
                 resourceType = ResourceType.IMAGE,
                 slotIndex = draft.slotType.slotIndex,
-                payloadBytes = processed.encodedBytes,
-                crc32 = processed.crc32,
+                payloadBytes = packaged,
+                crc32 = ResourcePackageCodec.crc32(packaged),
                 displayName = draft.slotType.displayName
             )
 
@@ -382,7 +405,7 @@ class ResourceViewModel(
             when (val metadataResult = audioProcessor.extractMetadata(uri)) {
                 is AppResult.Success -> {
                     val metadata = metadataResult.data
-                    val maxDuration = _uiState.value.audioSpec.maxDurationMs
+                    val maxDuration = ResourcePackageCodec.audioSpec(slotInfo.slotIndex).maxDurationMs
                     val initialEnd = if (metadata.durationMs > 0L) {
                         minOf(metadata.durationMs, maxDuration)
                     } else {
@@ -480,7 +503,7 @@ class ResourceViewModel(
                 )
             }
 
-            val spec = _uiState.value.audioSpec
+            val spec = ResourcePackageCodec.audioSpec(draft.slotInfo.slotIndex)
             val processed = when (val processResult = audioProcessor.processAudio(draft.sourceUri, draft.trimRange, spec)) {
                 is AppResult.Success -> processResult.data
                 is AppResult.Error -> {
@@ -497,7 +520,7 @@ class ResourceViewModel(
             }
 
             val freeBytes = _uiState.value.storageFreeBytes
-            when (val validation = audioProcessor.validateAudio(processed, spec, freeBytes)) {
+            when (val validation = audioProcessor.validateAudio(processed, spec.copy(maxBytes = spec.maxBytes - ResourcePackageCodec.HEADER_SIZE), (freeBytes - ResourcePackageCodec.HEADER_SIZE - 4096).coerceAtLeast(0))) {
                 is AppResult.Success -> Unit
                 is AppResult.Error -> {
                     _uiState.update { state ->
@@ -517,11 +540,12 @@ class ResourceViewModel(
                 state.copy(audioEditDraft = null, errorMessage = null, successMessage = null)
             }
 
+            val packaged = ResourcePackageCodec.audio(draft.slotInfo.slotIndex, processed.encodedBytes)
             val request = UploadTaskRequest(
                 resourceType = ResourceType.AUDIO,
                 slotIndex = draft.slotInfo.slotIndex,
-                payloadBytes = processed.encodedBytes,
-                crc32 = processed.crc32,
+                payloadBytes = packaged,
+                crc32 = ResourcePackageCodec.crc32(packaged),
                 displayName = draft.slotInfo.displayName,
                 durationMs = processed.durationMs
             )

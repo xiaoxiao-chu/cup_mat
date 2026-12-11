@@ -5,6 +5,7 @@
  * 状态机本体在 control_logic.c（纯 C），因此可以脱离硬件做单元测试。
  */
 #include "control.h"
+#include <time.h>
 
 #include "control_logic.h"
 #include "cup.h"
@@ -23,6 +24,7 @@
 static const char *TAG = "control";
 
 static ctrl_logic_t s_logic;
+static portMUX_TYPE s_snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile cup_run_state_t s_state_pub = CUP_STATE_IDLE;
 static volatile uint32_t s_remaining_pub = 0;
 
@@ -54,12 +56,14 @@ const char *control_state_name(cup_run_state_t state)
 
 void control_get_snapshot(cup_run_state_t *state, uint32_t *remaining_s)
 {
+    portENTER_CRITICAL(&s_snapshot_mux);
     if (state != NULL) {
         *state = s_state_pub;
     }
     if (remaining_s != NULL) {
         *remaining_s = s_remaining_pub;
     }
+    portEXIT_CRITICAL(&s_snapshot_mux);
 }
 
 static void control_task(void *arg)
@@ -76,13 +80,21 @@ static void control_task(void *arg)
     ESP_LOGI(TAG, "核心任务启动：倒计时 %u 秒，轮询周期 %d ms",
              countdown_s, APP_CTRL_TASK_PERIOD_MS);
 
+    int last_greeting_day = -1, last_greeting_period = -1;
     while (true) {
         cup_edge_t edge = cup_service_poll();
         uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        if (edge == CUP_EDGE_PLACED && s_logic.state == CUP_STATE_IDLE) {
+            unsigned next_seconds; storage_read_countdown_s(&next_seconds);
+            ctrl_logic_set_duration(&s_logic, next_seconds); /* only the next round changes */
+        }
         uint32_t flags = ctrl_logic_step(&s_logic, edge, now_ms);
+        portENTER_CRITICAL(&s_snapshot_mux);
+        s_state_pub = s_logic.state;
+        s_remaining_pub = ctrl_logic_remaining_s(&s_logic, now_ms);
+        portEXIT_CRITICAL(&s_snapshot_mux);
 
         if (flags & CTRL_FLAG_STATE_CHANGED) {
-            s_state_pub = s_logic.state;
             ESP_LOGI(TAG, "状态迁移 -> %s%s", control_state_name(s_logic.state),
                      (flags & CTRL_FLAG_TIMEOUT) ? "（倒计时结束）" : "");
 
@@ -91,7 +103,6 @@ static void control_task(void *arg)
                 voice_play_slot(VOICE_SLOT_CUP_PLACED);
                 break;
             case CUP_STATE_ALERTING:
-                s_remaining_pub = 0;
                 light_alert_set(true);
                 voice_play_slot(VOICE_SLOT_TIMEOUT);
                 break;
@@ -101,7 +112,6 @@ static void control_task(void *arg)
                 if (edge == CUP_EDGE_REMOVED) {
                     voice_play_slot(VOICE_SLOT_CUP_REMOVED);
                 }
-                s_remaining_pub = ctrl_logic_remaining_s(&s_logic, now_ms);
                 break;
             default:
                 break;
@@ -110,24 +120,39 @@ static void control_task(void *arg)
         }
 
         if (flags & CTRL_FLAG_REMAINING_CHANGED) {
-            s_remaining_pub = ctrl_logic_remaining_s(&s_logic, now_ms);
             ESP_LOGI(TAG, "剩余 %u 秒", (unsigned)s_remaining_pub);
             screen_update_state(s_logic.state, s_remaining_pub);
         }
 
+        if (flags & CTRL_FLAG_REPEAT_ALERT) voice_play_slot(VOICE_SLOT_TIMEOUT);
         light_tick(now_ms);
 
         /* 天气播报：约每秒检查一次天气缓存；类别变化且不在提醒中时播报 */
         static uint32_t last_weather_check = 0;
         if ((uint32_t)(now_ms - last_weather_check) >= 1000) {
             last_weather_check = now_ms;
+            storage_settings_t settings = {0}; storage_settings_read(&settings);
+            time_t current_time = time(NULL); struct tm local;
+            localtime_r(&current_time, &local);
+            bool night = network_time_valid() && (settings.night_valid ? settings.night_enabled : true) &&
+                         (local.tm_hour >= 23 || local.tm_hour < 7);
+            light_configure(settings.light_mode_valid ? settings.light_mode : 2,
+                            settings.brightness_valid ? settings.brightness : 60, night);
+            screen_set_brightness(settings.brightness_valid ? settings.brightness : 60, night);
+            voice_set_volume(settings.volume_valid ? settings.volume : 80);
+            int period = (local.tm_hour == 8) ? 0 : (local.tm_hour == 12 ? 1 : (local.tm_hour == 18 ? 2 : -1));
+            if (network_time_valid() && period >= 0 && s_logic.state == CUP_STATE_IDLE &&
+                (local.tm_yday != last_greeting_day || period != last_greeting_period)) {
+                voice_play_slot((voice_slot_t)(VOICE_SLOT_MORNING + period));
+                last_greeting_day = local.tm_yday; last_greeting_period = period;
+            }
             weather_info_t wi;
             if (weather_get(&wi) == ESP_OK && wi.valid &&
                 wi.fetched_at_s != s_last_weather_fetch) {
                 s_last_weather_fetch = wi.fetched_at_s;
                 const int cls = weather_classify(wi.wmo_code);
                 if (cls != s_last_weather_cls && cls != 2 &&
-                    s_logic.state != CUP_STATE_ALERTING) {
+                    s_logic.state == CUP_STATE_IDLE) {
                     voice_play_slot(cls == 0 ? VOICE_SLOT_WEATHER_SUNNY
                                              : VOICE_SLOT_WEATHER_RAIN);
                     ESP_LOGI(TAG, "天气播报：%s（%s %.1f°C）",

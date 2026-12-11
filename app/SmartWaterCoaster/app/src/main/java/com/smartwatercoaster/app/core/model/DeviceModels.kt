@@ -17,6 +17,8 @@ sealed interface ConnectionState {
 
 enum class ImageFormat {
     RGB565,
+    RGB888,
+    RGBA8888,
     JPEG,
     PNG
 }
@@ -27,20 +29,20 @@ enum class AudioFormat {
 
 /** 图片目标规格（未确认硬件前采用临时默认值，可由设备能力动态覆盖） */
 data class ImageSpec(
-    val widthPx: Int = 240,
-    val heightPx: Int = 240,
+    val widthPx: Int = 428,
+    val heightPx: Int = 142,
     val format: ImageFormat = ImageFormat.RGB565,
-    val maxBytes: Int = 128 * 1024
+    val maxBytes: Int = 121680
 )
 
 /** 音频目标规格（未确认硬件前采用临时默认值，可由设备能力动态覆盖） */
 data class AudioSpec(
     val format: AudioFormat = AudioFormat.PCM_WAV,
-    val sampleRateHz: Int = 16_000,
+    val sampleRateHz: Int = 22_050,
     val bitsPerSample: Int = 16,
     val channels: Int = 1,
-    val maxDurationMs: Long = 10_000L,
-    val maxBytes: Int = 320 * 1024
+    val maxDurationMs: Long = 12_000L,
+    val maxBytes: Int = 529372
 )
 
 /** 设备能力配置（提醒时长范围/步进、槽位数等） */
@@ -65,5 +67,14 @@ data class DeviceInfo(
     val storageFreeBytes: Long,
     val wifiConnected: Boolean = false,
     val wifiSsid: String? = null,
+    val runState: String = "IDLE",
+    val remainingSeconds: Int = 0,
+    val internalTemperatureC: Float? = null,
+    val overheat: Boolean = false,
+    val displayReady: Boolean = false,
+    val resourceStorageReady: Boolean = true,
+    val weatherCity: String? = null,
+    val weatherTemperatureC: Float? = null,
+    val humidityPercent: Float? = null,
     val capabilities: DeviceCapabilities = DeviceCapabilities()
 )

@@ -79,7 +79,7 @@ class ViewModelBehaviorTest {
 
         val vm = SettingsViewModel(bleManager)
         withTimeout(2_000L) {
-            vm.uiState.first { it.isConnected && it.savedMinutes == 30 }
+            vm.uiState.first { it.isConnected && it.savedMinutes == 45 }
         }
 
         // Inject device rejection
@@ -92,7 +92,7 @@ class ViewModelBehaviorTest {
         }
         assertFalse(failedState.isSuccessFeedback)
         assertNull(failedState.feedbackMessage)
-        assertEquals(30, failedState.savedMinutes)
+        assertEquals(45, failedState.savedMinutes)
         assertNotNull(failedState.errorMessage)
 
         // Disable fault and save again -> ACK updates savedMinutes

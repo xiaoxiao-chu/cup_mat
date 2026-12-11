@@ -9,6 +9,12 @@ void ctrl_logic_init(ctrl_logic_t *ctx, uint32_t countdown_s)
     ctx->countdown_s = countdown_s;
     ctx->deadline_ms = 0;
     ctx->last_remaining_s = 0;
+    ctx->alert_last_ms = 0; ctx->alert_play_count = 0;
+}
+
+void ctrl_logic_set_duration(ctrl_logic_t *ctx, uint32_t seconds)
+{
+    if (seconds > 0 && seconds <= 180u * 60u) ctx->countdown_s = seconds;
 }
 
 uint32_t ctrl_logic_step(ctrl_logic_t *ctx, cup_edge_t edge, uint32_t now_ms)
@@ -34,6 +40,7 @@ uint32_t ctrl_logic_step(ctrl_logic_t *ctx, cup_edge_t edge, uint32_t now_ms)
             /* 有符号差值判断，天然支持 32 位时间回绕 */
             ctx->state = CUP_STATE_ALERTING;
             flags |= CTRL_FLAG_STATE_CHANGED | CTRL_FLAG_TIMEOUT;
+            ctx->alert_last_ms = now_ms; ctx->alert_play_count = 1;
         } else {
             uint32_t remaining = ctrl_logic_remaining_s(ctx, now_ms);
             if (remaining != ctx->last_remaining_s) {
@@ -43,6 +50,11 @@ uint32_t ctrl_logic_step(ctrl_logic_t *ctx, cup_edge_t edge, uint32_t now_ms)
         }
     }
 
+    if (ctx->state == CUP_STATE_ALERTING && ctx->alert_play_count < 3 &&
+        (uint32_t)(now_ms - ctx->alert_last_ms) >= 60000u) {
+        ctx->alert_last_ms = now_ms; ++ctx->alert_play_count;
+        flags |= CTRL_FLAG_REPEAT_ALERT;
+    }
     return flags;
 }
 
@@ -52,7 +64,7 @@ uint32_t ctrl_logic_remaining_s(const ctrl_logic_t *ctx, uint32_t now_ms)
         return 0;
     }
     uint32_t left_ms = ctx->deadline_ms - now_ms;   /* 无符号减法天然支持回绕 */
-    if (left_ms == 0) {
+    if ((int32_t)(now_ms - ctx->deadline_ms) >= 0) {
         return 0;
     }
     return (left_ms + 999u) / 1000u;                /* 向上取整 */

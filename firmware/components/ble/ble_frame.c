@@ -101,6 +101,7 @@ int ble_stream_feed(ble_stream_t *s, const uint8_t *data, size_t n, ble_frame_t 
         return -1;
     }
 
+    if (n > sizeof(s->buf)) { s->len = 0; return -1; }
     /* 缓冲溢出保护：丢弃一半最旧数据，保留重新同步机会 */
     if (s->len + n > sizeof(s->buf)) {
         const size_t over = s->len + n - sizeof(s->buf);

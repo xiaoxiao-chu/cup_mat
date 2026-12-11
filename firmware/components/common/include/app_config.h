@@ -1,16 +1,15 @@
 /*
- * 应用参数汇总（演示阶段集中管理）
+ * 应用默认参数与开发板配置
  *
- * 说明：正式版本中倒计时时长等用户可调参数应来自设置文件（storage 模块）。
- * 当前为骨架阶段，先用编译期常量，便于快速演示与单元测试。
+ * 用户参数由 storage 模块持久保存；未设置时使用这里的默认值。
  * 硬件引脚一律见 board_pins.h，不在这里重复定义。
  */
 #pragma once
 
 #include "board_pins.h"
 
-/* 倒计时默认时长（秒）。演示用 10 秒；正式默认值（如 45 分钟）接入设置后从配置读取 */
-#define APP_COUNTDOWN_DEFAULT_S     10
+/* 正式默认倒计时45分钟；APP_DEMO_MODE=1时未保存设置的设备使用10秒。 */
+#define APP_COUNTDOWN_DEFAULT_S     (45 * 60)
 
 /* 核心任务轮询周期（毫秒） */
 #define APP_CTRL_TASK_PERIOD_MS     10
@@ -56,6 +55,13 @@
 /* WiFi 断线重试间隔（毫秒） */
 #define APP_WIFI_RETRY_INTERVAL_MS  10000
 
-/* ---- 固件版本（设备信息应答使用；v0.5 = 全模块软件实现完成） ---- */
+/* ---- 固件版本（设备信息应答使用，与 CMake PROJECT_VER 保持一致） ---- */
 #define APP_FW_VERSION_MAJOR 0
-#define APP_FW_VERSION_MINOR 5
+#define APP_FW_VERSION_MINOR 6
+
+/* Demo countdown is opt-in; persisted user settings always take precedence. */
+#ifndef APP_DEMO_MODE
+#define APP_DEMO_MODE 0
+#endif
+#define APP_ALERT_REPEAT_MS 60000u
+#define APP_ALERT_MAX_PLAYS 3u

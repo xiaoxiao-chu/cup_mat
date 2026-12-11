@@ -50,18 +50,26 @@ extern const uint8_t bell_wav_end[]   asm("_binary_bell_wav_end");
 #define VOICE_CHUNK_SAMPLES 512
 
 /* 请求队列深度：控制台/状态机偶发连点时容错，满了丢最旧以保留最新请求 */
-#define VOICE_REQ_QUEUE_LEN 4
+#define VOICE_REQ_QUEUE_LEN 1
 
 /* 停止请求用槽位 0 表示（槽位枚举从 1 开始） */
 #define VOICE_REQ_STOP ((voice_slot_t)0)
 
 typedef struct {
     voice_slot_t slot;
+    uint32_t seq;
 } voice_req_t;
 
 static QueueHandle_t   s_req_q;
 static volatile uint32_t s_req_seq;        /* 播放/停止请求序号，递增即令当前播放让路 */
-static volatile uint8_t  s_volume = 80;    /* 0~100 */
+static volatile uint8_t  s_volume = 80;
+static portMUX_TYPE s_request_mux = portMUX_INITIALIZER_UNLOCKED;
+static unsigned s_priority;
+static volatile esp_err_t s_last_play_error = ESP_ERR_INVALID_STATE;
+static unsigned slot_priority(voice_slot_t slot) {
+    return slot == VOICE_SLOT_TIMEOUT || slot == VOICE_SLOT_WATER_TIP ? 3u :
+        (slot <= VOICE_SLOT_CUP_REMOVED ? 2u : 1u);
+}    /* 0~100 */
 
 static const char *slot_name(voice_slot_t slot)
 {
@@ -219,7 +227,7 @@ static esp_err_t src_open_internal(voice_slot_t slot, voice_src_t *src)
 }
 
 /* 播放一个槽位（在播放任务上下文中运行） */
-static void voice_play_one(voice_slot_t slot)
+static void voice_play_one(voice_slot_t slot, uint32_t seq)
 {
     static voice_src_t s_src; /* 含 512B 头缓冲，放静态区（任务栈较紧张） */
 
@@ -229,13 +237,15 @@ static void voice_play_one(voice_slot_t slot)
         err = src_open_internal(slot, &s_src);
     }
     if (err != ESP_OK) {
+        s_last_play_error = err;
         ESP_LOGW(TAG, "音效不可用：槽位 %d（%s）已跳过（%s）",
                  (int)slot, slot_name(slot), esp_err_to_name(err));
         return;
     }
 
-    const uint32_t seq = __atomic_load_n(&s_req_seq, __ATOMIC_SEQ_CST);
     const uint8_t  vol = s_volume;
+    if (__atomic_load_n(&s_req_seq, __ATOMIC_SEQ_CST) != seq) { if (from_file) storage_close(s_src.file); return; }
+    s_last_play_error = ESP_OK;
 
     ESP_LOGI(TAG, "开始播放：槽位 %d（%s，%s），%u 字节 PCM，音量 %u%%",
              (int)slot, slot_name(slot), from_file ? "文件源" : "内置",
@@ -245,6 +255,7 @@ static void voice_play_one(voice_slot_t slot)
     bsp_audio_end();
     err = bsp_audio_begin();
     if (err != ESP_OK) {
+        s_last_play_error = err;
         ESP_LOGE(TAG, "音频 DAC 启动失败：%s", esp_err_to_name(err));
         if (from_file) {
             storage_close(s_src.file);
@@ -306,6 +317,7 @@ static void voice_play_one(voice_slot_t slot)
         pcm16_to_u8_volume((const int16_t *)in_buf, n_bytes / 2, vol, out);
         err = bsp_audio_write(out, n_bytes / 2);
         if (err != ESP_OK) {
+            s_last_play_error = err;
             ESP_LOGW(TAG, "DAC 写入失败：%s", esp_err_to_name(err));
             break;
         }
@@ -348,7 +360,10 @@ static void voice_task(void *arg)
             continue;
         }
 
-        voice_play_one(req.slot);
+        voice_play_one(req.slot, req.seq);
+        portENTER_CRITICAL(&s_request_mux);
+        if (req.seq == s_req_seq) s_priority = 0;
+        portEXIT_CRITICAL(&s_request_mux);
     }
 }
 
@@ -386,13 +401,14 @@ void voice_play_slot(voice_slot_t slot)
         return;
     }
 
-    /* 递增序号：正在播放的音效块间检查序号，发现变化立即让路给本次请求 */
-    __atomic_add_fetch(&s_req_seq, 1, __ATOMIC_SEQ_CST);
-
-    const voice_req_t req = { .slot = slot };
-    if (xQueueSend(s_req_q, &req, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "请求队列已满，槽位 %d（%s）被丢弃", (int)slot, slot_name(slot));
-    }
+    portENTER_CRITICAL(&s_request_mux);
+    unsigned priority = slot_priority(slot);
+    if (priority < s_priority) { portEXIT_CRITICAL(&s_request_mux); return; }
+    s_priority = priority;
+    uint32_t seq = __atomic_add_fetch(&s_req_seq, 1, __ATOMIC_SEQ_CST);
+    const voice_req_t req = { .slot = slot, .seq = seq };
+    xQueueOverwrite(s_req_q, &req);
+    portEXIT_CRITICAL(&s_request_mux);
 }
 
 void voice_stop(void)
@@ -401,11 +417,12 @@ void voice_stop(void)
         return;
     }
 
-    __atomic_add_fetch(&s_req_seq, 1, __ATOMIC_SEQ_CST); /* 令当前播放让路 */
-    xQueueReset(s_req_q);                                 /* 丢弃未处理的播放请求 */
-
-    const voice_req_t req = { .slot = VOICE_REQ_STOP };
-    xQueueSend(s_req_q, &req, 0); /* 由播放任务完成静音与关功放 */
+    portENTER_CRITICAL(&s_request_mux);
+    uint32_t seq = __atomic_add_fetch(&s_req_seq, 1, __ATOMIC_SEQ_CST);
+    s_priority = 0;
+    const voice_req_t req = { .slot = VOICE_REQ_STOP, .seq = seq };
+    xQueueOverwrite(s_req_q, &req);
+    portEXIT_CRITICAL(&s_request_mux);
 }
 
 void voice_set_volume(uint8_t percent)
@@ -413,6 +430,7 @@ void voice_set_volume(uint8_t percent)
     if (percent > 100) {
         percent = 100;
     }
+    if (s_volume == percent) return;
     s_volume = percent;
     ESP_LOGI(TAG, "音量设为 %u%%（下一次播放生效）", (unsigned)percent);
 }
@@ -432,5 +450,5 @@ esp_err_t voice_selftest(void)
     voice_play_slot(VOICE_SLOT_TIMEOUT);
     /* 叮咚约 0.73s，加 DMA 排空余量，等 1 秒后判通路正常 */
     vTaskDelay(pdMS_TO_TICKS(1000));
-    return ESP_OK;
+    return s_last_play_error;
 }

@@ -1,7 +1,12 @@
 package com.smartwatercoaster.app.core.model
 
 data class ReminderConfig(
-    val intervalMinutes: Int
+    val intervalMinutes: Int,
+    val volume: Int = 80,
+    val brightness: Int = 60,
+    val lightMode: Int = 2,
+    val nightEnabled: Boolean = true,
+    val city: String = "武汉"
 )
 
 /** 安全约束：覆写 toString 禁止暴露明文密码 */

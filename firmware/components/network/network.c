@@ -11,6 +11,7 @@
 
 #include <string.h>
 #include <time.h>
+#include <stdlib.h>
 
 #include "app_config.h"
 #include "storage.h"
@@ -176,7 +177,9 @@ esp_err_t network_init(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                         network_event_handler, NULL, NULL));
 
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    setenv("TZ", "CST-8", 1); tzset();
 
     if (s_creds_configured) {
         wifi_config_t wc = {0};
@@ -205,7 +208,10 @@ esp_err_t network_set_credentials(const char *ssid, const char *password)
     s_ssid[sizeof(s_ssid) - 1] = '\0';
     strncpy(s_password, password, sizeof(s_password) - 1);
     s_password[sizeof(s_password) - 1] = '\0';
-    s_creds_configured = true;
+    s_creds_configured = s_ssid[0] != '\0';
+    s_wifi_connected = false;
+    esp_wifi_disconnect();
+    if (!s_creds_configured) return ESP_OK;
 
     wifi_config_t wc = {0};
     strncpy((char *)wc.sta.ssid, s_ssid, sizeof(wc.sta.ssid) - 1);
@@ -215,7 +221,6 @@ esp_err_t network_set_credentials(const char *ssid, const char *password)
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wc);
     if (err == ESP_OK) {
         s_wifi_connected = false;
-        esp_wifi_disconnect(); /* 若正连接旧网络则断开 */
         esp_wifi_connect();    /* 立即发起连接（配网路径不等任务轮询） */
         ESP_LOGI(TAG, "WiFi 凭据已更新（SSID: %s），立即尝试连接", s_ssid);
     } else {

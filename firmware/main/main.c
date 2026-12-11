@@ -1,8 +1,8 @@
 /*
  * 智能提醒喝水杯垫 —— 应用入口
  *
- * 当前阶段（v0.1）：最小闭环
- *   模拟放杯 -> 核心状态机倒计时 -> 提醒（占位） -> 取杯停止
+ * 当前版本（v0.6）：装配检测、控制、声光、页面、网络、存储与 BLE 服务。
+ * 模拟/红外后端由 app_config.h 选择；缺少外设时按模块能力降级。
  *
  * 设计图对应关系：
  *   - 四层架构：本文件只负责"组装"（初始化各层、创建任务），不含业务逻辑
@@ -46,17 +46,12 @@ static volatile float s_temp_c = 0.0f;
 static void temp_task(void *arg)
 {
     (void)arg;
-    if (bsp_ds18b20_init() != ESP_OK) {
-        vTaskDelete(NULL);
-        return;
-    }
     for (;;) {
         float t = 0;
-        if (bsp_ds18b20_read_c(&t) == ESP_OK) {
-            s_temp_c = t;
-            s_temp_valid = true;
-        }
-        vTaskDelay(pdMS_TO_TICKS(30000));
+        bool valid = bsp_ds18b20_init() == ESP_OK && bsp_ds18b20_read_c(&t) == ESP_OK;
+        s_temp_c = t; s_temp_valid = valid;
+        screen_set_temperature(valid, t);
+        vTaskDelay(pdMS_TO_TICKS(valid ? 30000 : 60000));
     }
 }
 
@@ -128,7 +123,7 @@ static void console_task(void *arg)
                      (e_joy == ESP_OK) ? "PASS" : "FAIL/未接",
                      (e_temp == ESP_OK) ? "PASS" : "FAIL/未接",
                      (e_voice == ESP_OK) ? "PASS" : "FAIL",
-                     (e_lcd == ESP_OK) ? "PASS(序列待资料)" : "FAIL/未接");
+                     (e_lcd == ESP_OK) ? "PASS(请目视确认)" : "FAIL/未接");
             break;
         }
         case 'b': case 'B':
@@ -162,6 +157,7 @@ static void console_task(void *arg)
             }
             break;
         case 'c': case 'C':
+            s_temp_valid = screen_get_temperature((float *)&s_temp_c, NULL);
             if (s_temp_valid) {
                 ESP_LOGI(TAG, "当前温度：%.2f°C", (double)s_temp_c);
             } else {
@@ -189,7 +185,8 @@ void app_main(void)
     ESP_ERROR_CHECK(storage_init());
     ESP_ERROR_CHECK(cup_service_init());
     ESP_ERROR_CHECK(light_init());
-    ESP_ERROR_CHECK(voice_init());
+    esp_err_t audio_error = voice_init();
+    if (audio_error != ESP_OK) ESP_LOGW(TAG, "音频不可用，继续运行：%s", esp_err_to_name(audio_error));
     /* 应用用户设置：音量（设置未提供时保持默认 80%） */
     {
         storage_settings_t st;
@@ -203,7 +200,7 @@ void app_main(void)
     input_task_start(); /* 按键处理任务 */
     ESP_ERROR_CHECK(ble_service_init()); /* 蓝牙 GATT 服务 */
 
-    /* 开机语音（占位：仅打印日志） */
+    /* 开机语音：优先外部资源，缺失时回退内置提示音。 */
     voice_play_slot(VOICE_SLOT_BOOT);
 
     /* 核心任务：检测与提醒处理（状态机） */

@@ -25,6 +25,7 @@
 
 #include "resource_format.h"
 #include "storage.h"
+#include "ff.h"
 
 /* ram_diskio.c 提供 */
 extern uint8_t *ram_disk_buffer(void);
@@ -278,6 +279,10 @@ static void test_wav_slot(void)
     memcpy(wav + 8, "WAVE", 4);
     memcpy(wav + 12, "fmt ", 4);
     memcpy(wav + 36, "data", 4);
+    wav[4] = sizeof(wav) - 8; wav[16] = 16; wav[20] = 1; wav[22] = 1;
+    wav[24] = 0x22; wav[25] = 0x56; /* 22050 */
+    wav[28] = 0x44; wav[29] = 0xAC; /* 44100 */
+    wav[32] = 2; wav[34] = 16; wav[40] = 32;
 
     uint8_t file[512];
     const size_t total = build_slot_file(file, sizeof(file), 13, wav, sizeof(wav), false);
@@ -308,6 +313,23 @@ int main(void)
     test_upload_reject();
     test_abort();
     test_wav_slot();
+    /* Backup exists but target does not: simulate interruption between the two renames. */
+    CHECK(f_rename("0:/cfg/setting.txt", "0:/upload/slot_62.bak") == FR_OK);
+    CHECK(storage_init() == ESP_OK);
+    storage_settings_t recovered;
+    CHECK(storage_settings_read(&recovered) == ESP_OK);
+    CHECK(f_stat("0:/upload/slot_62.bak", &(FILINFO){0}) == FR_NO_FILE);
+    /* Local configuration writes cannot truncate a concurrent BLE upload temp file. */
+    storage_upload_t *pending = NULL;
+    const char *payload = "city=Wuhan\n";
+    uint8_t resource[256];
+    size_t length = build_slot_file(resource, sizeof(resource), RES_SLOT_SETTINGS, payload, strlen(payload), false);
+    CHECK(storage_upload_begin(RES_SLOT_SETTINGS, (uint32_t)length, &pending) == ESP_OK);
+    CHECK(storage_upload_write(pending, 0, resource, 16) == ESP_OK);
+    storage_settings_t patch = {.volume = 25, .volume_valid = true};
+    CHECK(storage_settings_update(&patch) == ESP_OK);
+    CHECK(storage_upload_write(pending, 16, resource + 16, length - 16) == ESP_OK);
+    CHECK(storage_upload_finish(pending) == ESP_OK);
 
     if (g_fail_count == 0) {
         printf("ALL PASS\n");

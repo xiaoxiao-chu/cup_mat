@@ -54,6 +54,11 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -135,6 +140,30 @@ fun ResourceScreen(
         }
     }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val resourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        var count: Int
+                        while (stream.read(chunk).also { count = it } > 0) {
+                            require(buffer.size() + count <= 2 * 1024 * 1024) { "资源文件超过2MiB" }
+                            buffer.write(chunk, 0, count)
+                        }
+                        buffer.toByteArray()
+                    } ?: error("无法打开资源文件")
+                }
+                viewModel.importResource(bytes)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                viewModel.showImportError(e.message ?: "读取资源失败")
+            }
+        }
+    }
     val showUploadCard = uiState.uploadProgress.state != UploadState.IDLE
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -223,6 +252,9 @@ fun ResourceScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
+            TextButton(onClick = { resourcePicker.launch("*/*") }, enabled = !uiState.uploadProgress.isActive) {
+                Text("导入天气图标、字库或已处理资源")
+            }
             // Segmented Pill Toggle
             ResourceSegmentedToggle(
                 selectedTab = uiState.selectedTab,
@@ -317,7 +349,7 @@ fun ResourceScreen(
     uiState.imageEditDraft?.let { draft ->
         ImageEditDialog(
             draft = draft,
-            imageSpec = uiState.imageSpec,
+            imageSpec = com.smartwatercoaster.app.media.ResourcePackageCodec.imageSpec(draft.slotType.slotIndex),
             onCropChange = { viewModel.updateCropRect(it) },
             onConfirmUpload = { viewModel.processAndUploadImage() },
             onDismiss = { viewModel.dismissImageEdit() }
@@ -328,7 +360,7 @@ fun ResourceScreen(
     uiState.audioEditDraft?.let { draft ->
         AudioEditDialog(
             draft = draft,
-            audioSpec = uiState.audioSpec,
+            audioSpec = com.smartwatercoaster.app.media.ResourcePackageCodec.audioSpec(draft.slotInfo.slotIndex),
             playbackState = uiState.audioPlaybackState,
             onTrimChange = { viewModel.updateTrimRange(it) },
             onTogglePlay = { viewModel.toggleAudioPreview() },
@@ -863,7 +895,7 @@ private fun AudioEditDialog(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "目标规格：${audioSpec.sampleRateHz / 1000}kHz ${audioSpec.bitsPerSample}bit WAV · 最长 ${audioSpec.maxDurationMs / 1000}s",
+                            text = "目标规格：${audioSpec.sampleRateHz} Hz ${audioSpec.bitsPerSample}bit WAV · 最长 ${audioSpec.maxDurationMs / 1000}s",
                             style = MaterialTheme.typography.labelMedium.copy(color = CoasterTextSecondary)
                         )
                     }

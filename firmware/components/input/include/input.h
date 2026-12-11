@@ -27,6 +27,7 @@ void input_task_start(void);
 
 /** @brief 最近一次确认的按键（供调试/界面查询） */
 input_key_t input_get_last_key(void);
+bool input_poll_event(input_key_t *key);
 
 /** @brief 最近一次原始 ADC 读数（供标定阈值用） */
 uint16_t input_get_last_raw(void);

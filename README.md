@@ -20,11 +20,15 @@ ESP32-WROOM-32E 单芯片（Wi-Fi/蓝牙内置）；对射红外检测放杯；N
 
 需要 ESP-IDF v5.4.x（本工程在 v5.4.5 验证）。
 
+2026-12-11已对当前v0.6.0源码完成Espressif Clang全量构建、8套固件主机测试和14个Android资源包的C侧校验；Clang包尚未烧录，标准GCC构建仍待复核。后续通过Android Studio补齐依赖，已生成新APK，28项Android单元测试全部通过。证据分别见 [固件构建记录](docs/构建验证记录_2026-12-11.md) 与 [Android构建记录](docs/安卓构建验证记录_2026-12-11.md)。
+
 ```bash
 cd firmware
 idf.py build
 idf.py -p <COM口> flash
 ```
+
+从仓库根目录运行 `python tools/firmware_release.py --build-dir firmware/build` 可先增量构建再生成带源码/镜像SHA256清单的烧录包；`python tools/auto_verify.py --check-package` 只检查包与当前源码，不连接设备。详细步骤见 [固件说明](firmware/README.md)。
 
 - `sdkconfig` 不入库：每台机器首次 build 自动由 `sdkconfig.defaults` 生成
   （其中 `CONFIG_FREERTOS_HZ=1000` 为必须项，原因见文件内注释）。
@@ -32,6 +36,8 @@ idf.py -p <COM口> flash
 - 遇到中文路径导致构建异常时，请将工程放在纯英文路径下构建。
 
 ## 主机端单元测试（无需硬件）
+
+统一入口：`python tools/run_host_tests.py --idf <ESP-IDF路径>`；烧录包检查回归：`python tools/test_firmware_release.py`。以下保留各模块手动运行方式。
 
 ```bash
 # 在仓库根目录执行

@@ -93,6 +93,10 @@ fun DeviceScreen(
     viewModel: DeviceViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val connectedId = (uiState.connectionState as? ConnectionState.Connected)?.device?.id
+    androidx.compose.runtime.LaunchedEffect(connectedId) {
+        if (connectedId != null) while (true) { kotlinx.coroutines.delay(5000); viewModel.refreshDeviceInfo() }
+    }
     val context = LocalContext.current
     var localBleError by remember { mutableStateOf<String?>(null) }
 
@@ -765,6 +769,20 @@ private fun DeviceDetailsCard(
         DetailKeyValueRow(label = "设备标识", value = deviceInfo.deviceId)
         Spacer(modifier = Modifier.height(8.dp))
         DetailKeyValueRow(label = "固件版本", value = deviceInfo.firmwareVersion)
+        DetailKeyValueRow(label = "运行状态", value = when (deviceInfo.runState) {
+            "COUNTING" -> "计时中，剩余 ${deviceInfo.remainingSeconds / 60}:${(deviceInfo.remainingSeconds % 60).toString().padStart(2, '0')}"
+            "ALERTING" -> "正在提醒喝水"
+            else -> "待机"
+        })
+        DetailKeyValueRow(label = "机身温度", value = deviceInfo.internalTemperatureC?.let { "%.1f°C%s".format(it, if (deviceInfo.overheat) "（过热）" else "") } ?: "传感器未接或暂无读数")
+        DetailKeyValueRow(label = "屏幕", value = if (deviceInfo.displayReady) "驱动就绪" else "等待面板初始化")
+        DetailKeyValueRow(label = "资源存储", value = if (deviceInfo.resourceStorageReady) "外部 Flash 已挂载" else "未接外部 Flash，配置仍可保存")
+        deviceInfo.weatherTemperatureC?.let { temperature ->
+            DetailKeyValueRow(label = "城市天气", value = "${deviceInfo.weatherCity.orEmpty()} %.1f°C".format(temperature))
+        }
+        deviceInfo.humidityPercent?.let { humidity ->
+            DetailKeyValueRow(label = "空气湿度", value = "%.0f%%".format(humidity))
+        }
         Spacer(modifier = Modifier.height(8.dp))
         DetailKeyValueRow(
             label = "图片规格",

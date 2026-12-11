@@ -25,6 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,7 +98,7 @@ fun SettingsScreen(
                 val subtitle = when {
                     !uiState.isConnected -> "连接杯垫后即可调整喝水提醒间隔"
                     uiState.isLoading -> "正在从杯垫读取当前设置..."
-                    uiState.savedMinutes != null -> "当前杯垫生效：${uiState.savedMinutes} 分钟"
+                    uiState.savedMinutes != null -> "下一轮提醒间隔：${uiState.savedMinutes} 分钟"
                     else -> "滑动圆环或选择快捷时长"
                 }
                 Text(
@@ -231,6 +234,26 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(26.dp))
 
+                Text("音量 ${uiState.volume}%", style = MaterialTheme.typography.titleMedium)
+                Slider(value = uiState.volume.toFloat(), onValueChange = { viewModel.updateVolume(it.roundToInt()) },
+                    valueRange = 0f..100f, enabled = !uiState.isSaving && !uiState.isLoading)
+                Text("屏幕与灯光亮度 ${uiState.brightness}%", style = MaterialTheme.typography.titleMedium)
+                Slider(value = uiState.brightness.toFloat(), onValueChange = { viewModel.updateBrightness(it.roundToInt()) },
+                    valueRange = 0f..100f, enabled = !uiState.isSaving && !uiState.isLoading)
+                val lightModes = listOf("关闭", "常亮", "彩虹", "呼吸", "星光")
+                Text("灯效：${lightModes[uiState.lightMode.coerceIn(0, 4)]}", style = MaterialTheme.typography.titleMedium)
+                Slider(value = uiState.lightMode.toFloat(), onValueChange = { viewModel.updateLightMode(it.roundToInt()) },
+                    valueRange = 0f..4f, steps = 3, enabled = !uiState.isSaving && !uiState.isLoading)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("夜间自动调暗（23:00—07:00）", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = uiState.nightEnabled, onCheckedChange = viewModel::updateNightEnabled,
+                        enabled = !uiState.isSaving && !uiState.isLoading)
+                }
+                OutlinedTextField(value = uiState.city, onValueChange = viewModel::updateCity,
+                    label = { Text("天气城市") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    enabled = !uiState.isSaving && !uiState.isLoading)
+                Spacer(modifier = Modifier.height(16.dp))
                 // Save Button
                 CoasterPrimaryButton(
                     text = if (uiState.isSaving) "正在同步至杯垫..." else "保存设置",

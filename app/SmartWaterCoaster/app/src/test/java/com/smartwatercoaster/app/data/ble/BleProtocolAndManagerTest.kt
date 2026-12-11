@@ -180,15 +180,23 @@ class BleProtocolAndManagerTest {
 
         val initial = bleManager.readReminderConfig()
         assertTrue(initial is AppResult.Success)
-        assertEquals(30, (initial as AppResult.Success).data.intervalMinutes)
+        assertEquals(45, (initial as AppResult.Success).data.intervalMinutes)
 
-        val writeValid = bleManager.writeReminderConfig(ReminderConfig(intervalMinutes = 45))
+        val updatedConfig = ReminderConfig(
+            intervalMinutes = 60,
+            volume = 35,
+            brightness = 70,
+            lightMode = 4,
+            nightEnabled = false,
+            city = "上海"
+        )
+        val writeValid = bleManager.writeReminderConfig(updatedConfig)
         assertTrue(writeValid is AppResult.Success)
-        assertEquals(45, (writeValid as AppResult.Success).data.intervalMinutes)
+        assertEquals(updatedConfig, (writeValid as AppResult.Success).data)
 
         val persisted = bleManager.readReminderConfig()
         assertTrue(persisted is AppResult.Success)
-        assertEquals(45, (persisted as AppResult.Success).data.intervalMinutes)
+        assertEquals(updatedConfig, (persisted as AppResult.Success).data)
 
         // Out-of-range value rejected
         val outOfRange = bleManager.writeReminderConfig(ReminderConfig(intervalMinutes = 2))
@@ -197,14 +205,14 @@ class BleProtocolAndManagerTest {
 
         // Fault injection: device rejects save
         fakeClient.faultConfig = fakeClient.faultConfig.copy(failReminderSave = true)
-        val faultResult = bleManager.writeReminderConfig(ReminderConfig(intervalMinutes = 60))
+        val faultResult = bleManager.writeReminderConfig(updatedConfig.copy(intervalMinutes = 90))
         assertTrue(faultResult is AppResult.Error)
         assertTrue((faultResult as AppResult.Error).error is AppError.DeviceRejected)
 
-        // Persisted value remains 45
+        // Failed saves preserve every previously persisted setting.
         val afterFailure = bleManager.readReminderConfig()
         assertTrue(afterFailure is AppResult.Success)
-        assertEquals(45, (afterFailure as AppResult.Success).data.intervalMinutes)
+        assertEquals(updatedConfig, (afterFailure as AppResult.Success).data)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.smartwatercoaster.app.feature.settings
 
+import java.nio.charset.StandardCharsets
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -19,7 +20,12 @@ data class SettingsUiState(
     val isLoading: Boolean = false,
     val isSaving: Boolean = false,
     val savedMinutes: Int? = null,
-    val draftMinutes: Int = 30,
+    val draftMinutes: Int = 45,
+    val volume: Int = 80,
+    val brightness: Int = 60,
+    val lightMode: Int = 2,
+    val nightEnabled: Boolean = true,
+    val city: String = "武汉",
     val minMinutes: Int = 5,
     val maxMinutes: Int = 180,
     val stepMinutes: Int = 5,
@@ -111,6 +117,8 @@ class SettingsViewModel(
                         current.copy(
                             isLoading = false,
                             savedMinutes = actual,
+                            volume = result.data.volume, brightness = result.data.brightness,
+                            lightMode = result.data.lightMode, nightEnabled = result.data.nightEnabled, city = result.data.city,
                             draftMinutes = actual.coerceIn(current.minMinutes, current.maxMinutes),
                             errorMessage = null
                         )
@@ -140,6 +148,12 @@ class SettingsViewModel(
         }
     }
 
+    fun updateVolume(value: Int) { _uiState.update { it.copy(volume = value.coerceIn(0, 100), feedbackMessage = null) } }
+    fun updateBrightness(value: Int) { _uiState.update { it.copy(brightness = value.coerceIn(0, 100), feedbackMessage = null) } }
+    fun updateLightMode(value: Int) { _uiState.update { it.copy(lightMode = value.coerceIn(0, 4), feedbackMessage = null) } }
+    fun updateNightEnabled(value: Boolean) { _uiState.update { it.copy(nightEnabled = value, feedbackMessage = null) } }
+    fun updateCity(value: String) { _uiState.update { it.copy(city = value, feedbackMessage = null) } }
+
     fun saveReminder() {
         val current = _uiState.value
         if (!current.isConnected || bleManager.connectionState.value !is ConnectionState.Connected) {
@@ -154,6 +168,9 @@ class SettingsViewModel(
         }
         if (current.isSaving) return
 
+        if (current.city.isBlank() || current.city.toByteArray(StandardCharsets.UTF_8).size > 32 || current.city.any { it == '\n' || it == '\r' }) {
+            _uiState.update { it.copy(errorMessage = "城市名称须为1~32字节") }; return
+        }
         val targetMinutes = current.draftMinutes
         if (targetMinutes !in current.minMinutes..current.maxMinutes) {
             _uiState.update {
@@ -186,7 +203,7 @@ class SettingsViewModel(
                     errorMessage = null
                 )
             }
-            when (val result = bleManager.writeReminderConfig(ReminderConfig(intervalMinutes = targetMinutes))) {
+            when (val result = bleManager.writeReminderConfig(ReminderConfig(intervalMinutes = targetMinutes, volume = current.volume, brightness = current.brightness, lightMode = current.lightMode, nightEnabled = current.nightEnabled, city = current.city.trim()))) {
                 is AppResult.Success -> {
                     val confirmedMinutes = result.data.intervalMinutes
                     _uiState.update { state ->
@@ -195,7 +212,7 @@ class SettingsViewModel(
                             savedMinutes = confirmedMinutes,
                             draftMinutes = confirmedMinutes.coerceIn(state.minMinutes, state.maxMinutes),
                             isSuccessFeedback = true,
-                            feedbackMessage = "提醒时长已保存并生效（${confirmedMinutes} 分钟）",
+                            feedbackMessage = "设置已保存；${confirmedMinutes} 分钟从下一轮计时生效",
                             errorMessage = null
                         )
                     }

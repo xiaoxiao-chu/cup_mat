@@ -11,6 +11,9 @@ import com.smartwatercoaster.app.core.model.ReminderConfig
 import com.smartwatercoaster.app.core.model.ResourceType
 import com.smartwatercoaster.app.core.model.WifiProvisionRequest
 import com.smartwatercoaster.app.core.model.WifiProvisionState
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -193,6 +196,7 @@ class DefaultBleManager(
                 }
                 val payloadLen = ((buf[cursor + 6].toInt() and 0xFF) shl 8) or
                     (buf[cursor + 7].toInt() and 0xFF)
+                if (payloadLen > 2048) { cursor += 2; continue }
                 val frameTotalLen = FRAME_HEADER_SIZE + payloadLen + FRAME_CRC16_SIZE
                 if (remaining < frameTotalLen) {
                     break
@@ -338,7 +342,8 @@ class DefaultBleManager(
 
         // 先订阅事件通道，防止发送命令后快速返回的 Notify 事件丢失
         val eventChannel = Channel<WifiProvisionState>(Channel.BUFFERED)
-        val collectorJob = launch {
+        var provisionFinished = false
+        val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
             _incomingEvents.collect { frame ->
                 val json = try {
                     JSONObject(frame.payloadAsUtf8())
@@ -378,11 +383,13 @@ class DefaultBleManager(
                     send(state)
                     when (state) {
                         is WifiProvisionState.Saved -> {
+                            provisionFinished = true
                             updateDeviceWifiState(connected = true, ssid = state.ssid.ifBlank { request.ssid })
                             return@withTimeoutOrNull true
                         }
 
                         is WifiProvisionState.Failed -> {
+                            provisionFinished = true
                             return@withTimeoutOrNull true
                         }
 
@@ -396,6 +403,9 @@ class DefaultBleManager(
                 send(WifiProvisionState.Failed("Wi-Fi 配网超时，请检查 2.4GHz 网络和密码后重试"))
             }
         } finally {
+            if (!provisionFinished && isLowLevelConnected()) withContext(NonCancellable) {
+                runCatching { sendControlAndAwaitResponse(JSONObject().put("cmd", "cancel_wifi").toString()) }
+            }
             disconnectWatcherJob.cancel()
             collectorJob.cancel()
             eventChannel.close()

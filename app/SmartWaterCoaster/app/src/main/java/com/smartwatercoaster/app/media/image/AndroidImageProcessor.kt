@@ -265,6 +265,19 @@ class AndroidImageProcessor(
                 bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
                 encodeArgbToRgb565Le(pixels)
             }
+            ImageFormat.RGB888, ImageFormat.RGBA8888 -> {
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                val channels = if (targetSpec.format == ImageFormat.RGBA8888) 4 else 3
+                ByteArray(pixels.size * channels).also { out ->
+                    pixels.forEachIndexed { i, argb ->
+                        out[i * channels] = (argb ushr 16).toByte()
+                        out[i * channels + 1] = (argb ushr 8).toByte()
+                        out[i * channels + 2] = argb.toByte()
+                        if (channels == 4) out[i * channels + 3] = (argb ushr 24).toByte()
+                    }
+                }
+            }
             ImageFormat.JPEG -> {
                 var quality = JPEG_INITIAL_QUALITY
                 var encoded = compressBitmap(bitmap, Bitmap.CompressFormat.JPEG, quality)

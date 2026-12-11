@@ -41,7 +41,7 @@ int ble_frame_parse(const uint8_t *buf, size_t len, ble_frame_t *out);
 
 /* 流式重组器（接收写入可能被拆成多次） */
 typedef struct {
-    uint8_t buf[1024];
+    uint8_t buf[BLE_FRAME_MAX_PAYLOAD + BLE_FRAME_OVERHEAD + 512];
     size_t  len;
 } ble_stream_t;
 

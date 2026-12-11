@@ -167,8 +167,26 @@ static void test_time_wraparound(void)
     CHECK(f & CTRL_FLAG_TIMEOUT);
 }
 
+static void test_next_round_and_repeats(void)
+{
+    ctrl_logic_t ctx; ctrl_logic_init(&ctx, 10);
+    ctrl_logic_step(&ctx, CUP_EDGE_PLACED, 1000);
+    ctrl_logic_set_duration(&ctx, 30);
+    CHECK(ctrl_logic_remaining_s(&ctx, 6000) == 5);
+    CHECK(ctrl_logic_step(&ctx, CUP_EDGE_NONE, 11000) & CTRL_FLAG_TIMEOUT);
+    CHECK(!(ctrl_logic_step(&ctx, CUP_EDGE_NONE, 70999) & CTRL_FLAG_REPEAT_ALERT));
+    CHECK(ctrl_logic_step(&ctx, CUP_EDGE_NONE, 71000) & CTRL_FLAG_REPEAT_ALERT);
+    CHECK(ctrl_logic_step(&ctx, CUP_EDGE_NONE, 131000) & CTRL_FLAG_REPEAT_ALERT);
+    CHECK(!(ctrl_logic_step(&ctx, CUP_EDGE_NONE, 191000) & CTRL_FLAG_REPEAT_ALERT));
+    ctrl_logic_step(&ctx, CUP_EDGE_REMOVED, 192000);
+    ctrl_logic_step(&ctx, CUP_EDGE_PLACED, 193000);
+    CHECK(ctrl_logic_remaining_s(&ctx, 193000) == 30);
+    CHECK(ctrl_logic_remaining_s(&ctx, 224000) == 0);
+}
+
 int main(void)
 {
+    test_next_round_and_repeats();
     test_normal_flow();
     test_early_remove();
     test_place_ignored_while_alerting();

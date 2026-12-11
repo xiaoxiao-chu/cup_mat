@@ -29,3 +29,7 @@ static inline int xSemaphoreGive(SemaphoreHandle_t sem)
     (void)sem;
     return 1; /* pdTRUE */
 }
+
+#define xSemaphoreCreateRecursiveMutex xSemaphoreCreateMutex
+#define xSemaphoreTakeRecursive xSemaphoreTake
+#define xSemaphoreGiveRecursive xSemaphoreGive
